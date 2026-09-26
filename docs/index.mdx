@@ -1,0 +1,66 @@
+---
+title: "Mael"
+description: "Internal docs for Mael, the policy engine and kernel for AI agent tool-call enforcement."
+---
+
+# Mael Internal Docs
+
+Mael is the policy enforcement system.
+
+Formal naming:
+
+- System/runtime: Mael
+- Engine/verifier: Mael Engine or Mael Kernel
+- User-facing language: APL, the AI Agent Policy Language
+- Source file extension: `.mael`
+
+These docs are internal design notes. They are not product docs and should not
+be treated as publish-ready external documentation.
+
+## Repository Shape
+
+The intended project layout is a monorepo with three main packages:
+
+```text
+project-mael/
+  mael-engine/   # Rust engine, parser, IR, evaluator, runtime indexes
+  mael-sdk/      # SDKs/adapters for agent frameworks
+  mael-llm/      # NL policy -> .mael compiler assistant
+  docs/          # Internal design docs
+```
+
+## Docs Tooling Direction
+
+Do not use Doxygen as the primary docs system for Mael. Mael docs are mostly
+language specs, IR specs, design rationale, examples, and implementation notes.
+A Markdown/MDX-first docs-as-code tool is a better fit.
+
+Recommended default:
+
+```text
+Mintlify
+```
+
+Why:
+
+- MDX-first docs with a hosted documentation workflow.
+- Built-in AI-readable docs surfaces such as `llms.txt` and `llms-full.txt`.
+- Agent-oriented features such as `skill.md` and MCP documentation access.
+- Good enough for human docs while staying friendly to AI coding agents.
+
+Local repo files for agents:
+
+```text
+AGENTS.md
+skill.md
+```
+
+Mintlify can expose the public documentation to AI agents through generated
+machine-readable context files. The repo-level `AGENTS.md` and `skill.md` are
+kept so coding agents working directly in the repository get the same context.
+
+## Current Internal Docs
+
+- `ir-v1.mdx`: canonical ToolCallIR, EventIR, and PolicyIR.
+- `mael-syntax-v1.mdx`: APL/Mael language syntax primitives.
+- `mael-examples-v1.mdx`: concrete `.mael` policy examples.

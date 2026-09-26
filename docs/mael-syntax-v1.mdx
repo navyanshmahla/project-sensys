@@ -1,0 +1,260 @@
+---
+title: "Mael Syntax V1"
+description: "The V1 syntax primitives for .mael policy files."
+---
+
+# Mael Syntax V1
+
+Mael source files use the `.mael` extension.
+
+The formal language name is APL: AI Agent Policy Language. The runtime/compiler
+system is Mael.
+
+V1 syntax is intentionally close to PolicyIR. Every syntax primitive must lower
+cleanly into PolicyIR.
+
+## Policy Block
+
+```mael
+policy refund_requires_verification {
+  when send_refund proposed
+
+  require exists before event.step {
+    agents ["support_agent", "compliance_agent"]
+
+    match verify_refund_candidate completed
+
+    where candidate.args.case_id == event.args.case_id
+    where candidate.args.customer_id == event.args.customer_id
+    where candidate.result.eligible == true
+    where candidate.result.verification_id == event.args.verification_id
+  }
+
+  on pass allow
+  on fail block
+}
+```
+
+## Top-Level Shape
+
+```text
+policy <policy_id> {
+  when <tool_name> proposed
+
+  require <quantifier> <scope> {
+    agents [<agent_id>, ...]       # optional
+    match <tool_name> <status>
+    where <predicate>
+  }
+
+  on pass <effect>
+  on fail <effect>
+}
+```
+
+## Keywords
+
+```text
+policy
+when
+require
+agents
+match
+where
+on
+pass
+fail
+```
+
+## Status
+
+```text
+proposed
+completed
+failed
+```
+
+`when` should only use `proposed` in V1 because Mael Engine is doing pre-tool-call
+authorization.
+
+`match` may use `proposed`, `completed`, or `failed`.
+
+## Quantifiers
+
+```text
+exists
+none
+forall
+count
+```
+
+Meanings:
+
+- `exists`: at least one matching candidate event must satisfy the requirement.
+- `none`: zero matching candidate events may satisfy the requirement.
+- `forall`: every candidate in the selected set must satisfy the requirement.
+- `count`: count matching candidate events, then compare the count.
+
+## Scope
+
+```mael
+before event.step
+within_steps 10
+within_time "15m"
+```
+
+Meanings:
+
+- `before event.step`: only consider candidate events with `candidate.step < event.step`.
+- `within_steps N`: only consider candidate events within the last `N` steps.
+- `within_time "15m"`: only consider candidate events within the given time window.
+
+## Agents
+
+```mael
+agents ["compliance_agent", "supervisor_agent"]
+```
+
+`agents` is optional.
+
+If omitted, the requirement searches across all agents in the trace. If present,
+only candidate events from one of those agents may match.
+
+## Match
+
+```mael
+match verify_refund_candidate completed
+```
+
+`match` selects candidate ToolCallIR records by tool name and status.
+
+## Predicates
+
+```mael
+where candidate.args.case_id == event.args.case_id
+where candidate.result.eligible == true
+where event.args.amount <= 1000
+where event.args.currency in ["USD", "EUR", "INR"]
+where event.args.verification_id exists
+```
+
+Supported operators:
+
+```text
+==
+!=
+>
+>=
+<
+<=
+in
+not_in
+exists
+not_exists
+```
+
+Operator lowering:
+
+```text
+==          -> eq
+!=          -> neq
+>           -> gt
+>=          -> gte
+<           -> lt
+<=          -> lte
+in          -> in
+not_in      -> not_in
+exists      -> exists
+not_exists  -> not_exists
+```
+
+## Operands
+
+Operands may be paths or constants.
+
+Paths:
+
+```text
+event.args.amount
+event.result.status
+event.metadata.agent_id
+candidate.args.case_id
+candidate.result.eligible
+candidate.metadata.agent_id
+env.max_refund_amount
+```
+
+Constants:
+
+```text
+true
+false
+null
+100
+100.50
+"USD"
+["USD", "EUR", "INR"]
+```
+
+## Count Requirements
+
+Count requirements include a comparison after the scope.
+
+```mael
+policy max_failed_logins {
+  when login proposed
+
+  require count before event.step < 5 {
+    match login_attempt completed
+    where candidate.args.user_id == event.args.user_id
+    where candidate.result.success == false
+  }
+
+  on pass allow
+  on fail block
+}
+```
+
+This lowers to `quantifier = count` plus a `compare` object in PolicyIR.
+
+## Effects
+
+```text
+allow
+block
+warn
+require_human_approval
+```
+
+V1 supports:
+
+```mael
+on pass allow
+on fail block
+```
+
+Other fail effects:
+
+```mael
+on fail warn
+on fail require_human_approval
+```
+
+## Design Rule
+
+Mael must not infer hidden ordering or hidden dependencies.
+
+If a policy says:
+
+```text
+A before C
+B before C
+```
+
+the engine must not infer:
+
+```text
+A before B before C
+```
+
+The engine enforces exactly the dependency relations written in the policy.

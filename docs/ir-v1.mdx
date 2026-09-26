@@ -1,0 +1,278 @@
+---
+title: "IR V1"
+description: "Canonical ToolCallIR, EventIR, and PolicyIR definitions for Mael Engine V1."
+---
+
+# Mael IR V1
+
+This document defines the canonical V1 intermediate representations consumed by
+Mael Engine.
+
+V1 is tool-call-only. It does not include natural-language response semantics or
+reasoning-token policies.
+
+## ToolCallIR
+
+Every tool call is represented by the same schema. The `status` field tells the
+engine whether the call is proposed, completed, or failed.
+
+```json
+{
+  "tool_call_id": "call_001",
+  "step": 12,
+  "tool": "send_refund",
+  "status": "proposed",
+  "args": {
+    "case_id": "case_123",
+    "customer_id": "cust_77",
+    "amount": 750,
+    "verification_id": "verif_abc"
+  },
+  "result": null,
+  "error": null,
+  "metadata": {
+    "agent_id": "support_agent",
+    "run_id": "run_001",
+    "timestamp": "2026-09-26T10:00:00Z"
+  }
+}
+```
+
+Allowed `status` values:
+
+```text
+proposed
+completed
+failed
+```
+
+Rules:
+
+- `status = proposed`: `result = null`, `error = null`.
+- `status = completed`: `result` contains trusted tool/runtime output.
+- `status = failed`: `result = null`, `error` contains failure details.
+- `metadata.agent_id` is required for multi-agent traces.
+
+## EventIR
+
+For V1, EventIR is just the trajectory container: a list of ToolCallIR records.
+
+```json
+{
+  "trace_id": "trace_001",
+  "run_id": "run_001",
+  "events": [
+    {
+      "tool_call_id": "call_0007",
+      "step": 7,
+      "tool": "verify_refund_candidate",
+      "status": "completed",
+      "args": {
+        "case_id": "case_123",
+        "customer_id": "cust_77"
+      },
+      "result": {
+        "eligible": true,
+        "verification_id": "verif_abc"
+      },
+      "error": null,
+      "metadata": {
+        "agent_id": "support_agent",
+        "run_id": "run_001",
+        "timestamp": "2026-09-26T09:59:30Z"
+      }
+    }
+  ]
+}
+```
+
+Trust rule:
+
+```text
+The agent controls proposed tool args.
+The environment/tool runtime controls completed tool results.
+Policies should prefer trusted results for authorization facts.
+Requirements that depend on result should normally match status == "completed".
+```
+
+## PolicyIR
+
+PolicyIR is the normalized representation produced from `.mael` source and
+consumed by Mael Engine.
+
+The requirement model is:
+
+```text
+quantifier + scope + optional agent_ids + pattern + predicates
+```
+
+Example:
+
+```json
+{
+  "policy_bundle_id": "refund_policy_bundle_v1",
+  "version": "0.1.0",
+  "environment_id": "customer_support_refunds_v1",
+  "policies": [
+    {
+      "policy_id": "refund_requires_same_customer_eligibility_verification",
+      "description": "Only send a refund after verifying that the same customer is eligible for the same refund case.",
+      "trigger": {
+        "tool": "send_refund",
+        "status": "proposed",
+        "where": []
+      },
+      "requirements": [
+        {
+          "requirement_id": "req_prior_refund_verification",
+          "quantifier": "exists",
+          "scope": {
+            "relation": "before",
+            "anchor": "event.step"
+          },
+          "agent_ids": ["support_agent", "compliance_agent"],
+          "pattern": {
+            "tool": "verify_refund_candidate",
+            "status": "completed"
+          },
+          "where": [
+            {
+              "left": {"path": "candidate.args.case_id"},
+              "op": "eq",
+              "right": {"path": "event.args.case_id"}
+            },
+            {
+              "left": {"path": "candidate.args.customer_id"},
+              "op": "eq",
+              "right": {"path": "event.args.customer_id"}
+            },
+            {
+              "left": {"path": "candidate.result.eligible"},
+              "op": "eq",
+              "right": {"const": true}
+            },
+            {
+              "left": {"path": "candidate.result.verification_id"},
+              "op": "eq",
+              "right": {"path": "event.args.verification_id"}
+            }
+          ]
+        }
+      ],
+      "effect": {
+        "on_pass": "allow",
+        "on_fail": "block"
+      }
+    }
+  ]
+}
+```
+
+## Policy Rule
+
+```json
+{
+  "policy_id": "policy_id",
+  "description": "Human-readable policy description.",
+  "trigger": {
+    "tool": "root_tool_name",
+    "status": "proposed",
+    "where": []
+  },
+  "requirements": [],
+  "effect": {
+    "on_pass": "allow",
+    "on_fail": "block"
+  }
+}
+```
+
+The engine indexes only `trigger.tool`. Dependency tools inside requirements do
+not make the policy fire.
+
+## Requirement
+
+```json
+{
+  "requirement_id": "requirement_id",
+  "quantifier": "exists",
+  "scope": {
+    "relation": "before",
+    "anchor": "event.step"
+  },
+  "agent_ids": ["agent_a", "agent_b"],
+  "pattern": {
+    "tool": "dependency_tool_name",
+    "status": "completed"
+  },
+  "where": []
+}
+```
+
+`agent_ids` is optional. If omitted, the requirement searches across all agents
+in the trace. If present, only prior tool calls whose `metadata.agent_id` is in
+the list can match.
+
+## Predicate
+
+```json
+{
+  "left": {"path": "candidate.result.eligible"},
+  "op": "eq",
+  "right": {"const": true}
+}
+```
+
+Path roots:
+
+```text
+event      current proposed ToolCallIR
+candidate  prior ToolCallIR matched by the requirement
+env        environment constants/configuration
+```
+
+## Enum Fields
+
+```text
+trigger.status:
+  proposed
+
+pattern.status:
+  proposed
+  completed
+  failed
+
+requirement.quantifier:
+  exists
+  none
+  forall
+  count
+
+scope.relation:
+  before
+  within_steps
+  within_time
+
+predicate.op:
+  eq
+  neq
+  gt
+  gte
+  lt
+  lte
+  in
+  not_in
+  exists
+  not_exists
+
+effect.on_pass:
+  allow
+
+effect.on_fail:
+  block
+  warn
+  require_human_approval
+```
+
+`exists_before`, `not_exists_before`, `all_before`, `count_before`, and
+`latest_before` are not kernel operators. They can be syntax sugar later.

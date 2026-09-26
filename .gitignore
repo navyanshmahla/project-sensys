@@ -1,0 +1,27 @@
+# Rust
+target/
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+
+# macOS
+.DS_Store
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Node/Mintlify local artifacts
+node_modules/
+.mintlify/
+.next/
+dist/
+build/
+
