@@ -10,8 +10,164 @@ Mael source files use the `.mael` extension.
 The formal language name is APL: AI Agent Policy Language. The runtime/compiler
 system is Mael.
 
-V1 syntax is intentionally close to PolicyIR. Every syntax primitive must lower
-cleanly into PolicyIR.
+V1 syntax is a full contract: tool declarations, environment declarations, agent
+declarations, runtime defaults, and policies. Every syntax primitive must lower
+cleanly into compiled Mael IR.
+
+## File Shape
+
+```text
+tool <tool_name> { ... }
+tool <tool_name> { ... }
+
+env { ... }          # optional
+agents { ... }       # optional
+runtime { ... }      # optional
+
+policy <policy_id> { ... }
+policy <policy_id> { ... }
+```
+
+Tool declarations are contracts, not implementations. Mael uses them to compile
+and validate policies; it does not execute the tools.
+
+## Full Contract Example
+
+```mael
+tool send_refund {
+  args {
+    case_id: string
+    customer_id: string
+    amount: number
+    verification_id: string?
+  }
+
+  result {
+    refund_id: string
+    status: string
+  }
+}
+
+tool verify_refund_candidate {
+  args {
+    case_id: string
+    customer_id: string
+  }
+
+  result {
+    eligible: boolean
+    verification_id: string
+  }
+}
+
+env {
+  max_refund_amount: number
+  region: string
+}
+
+agents {
+  support_agent
+  compliance_agent
+}
+
+runtime {
+  unmatched_tool: block
+  malformed_event: block
+}
+
+policy refund_requires_verification {
+  description "Developer note: refund execution needs prior eligibility verification."
+
+  when send_refund proposed
+
+  require exists before event.step {
+    agents ["support_agent", "compliance_agent"]
+
+    match verify_refund_candidate completed
+
+    where candidate.args.case_id == event.args.case_id
+    where candidate.args.customer_id == event.args.customer_id
+    where candidate.result.eligible == true
+    where candidate.result.verification_id == event.args.verification_id
+  }
+
+  on pass allow
+  on fail block
+}
+```
+
+## Tool Declarations
+
+```mael
+tool send_refund {
+  args {
+    case_id: string
+    amount: number
+    verification_id: string?
+  }
+
+  result {
+    refund_id: string
+    status: string
+  }
+}
+```
+
+Supported field types:
+
+```text
+string
+number
+boolean
+null
+any
+array<T>
+object { ... }
+```
+
+Add `?` after a type to mark a field optional.
+
+## Env Declaration
+
+```mael
+env {
+  max_refund_amount: number
+  region: string
+}
+```
+
+`env` defines allowed `env.*` paths.
+
+## Agent Declaration
+
+```mael
+agents {
+  support_agent
+  compliance_agent
+}
+```
+
+The top-level `agents` block declares known agent IDs. Requirement-level
+`agents [...]` filters candidate events to a subset of those IDs.
+
+## Runtime Defaults
+
+```mael
+runtime {
+  unmatched_tool: block
+  malformed_event: block
+}
+```
+
+Supported runtime decisions:
+
+```text
+allow
+block
+warn
+```
+
+If omitted, both defaults lower to `block`.
 
 ## Policy Block
 
@@ -59,10 +215,16 @@ policy <policy_id> {
 ## Keywords
 
 ```text
+tool
+args
+result
+env
+agents
+runtime
 policy
+description
 when
 require
-agents
 match
 where
 on

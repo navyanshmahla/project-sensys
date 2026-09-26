@@ -1,11 +1,12 @@
 use crate::ast::{
-    CountCompareAstOp, MaelFileAst, OperandAst, PolicyAst, PredicateAst, RequirementAst, ScopeAst,
-    SourceSpan,
+    CountCompareAstOp, EnvDeclAst, FieldDeclAst, MaelFileAst, OperandAst, PolicyAst, PredicateAst,
+    RequirementAst, RuntimeDecisionAst, RuntimeDeclAst, ScopeAst, SourceSpan, ToolDeclAst, TypeAst,
 };
 use crate::ir::{
-    CountCompareIr, CountCompareOp, EffectAction, EffectIr, PolicyBundleIr, PolicyRuleIr,
-    PredicateIr, PredicateOp, Quantifier, RequirementIr, ScopeIr, ToolCallStatus, ToolPatternIr,
-    TriggerIr, TriggerStatus,
+    AgentRegistryIr, CompiledMaelBundleIr, CountCompareIr, CountCompareOp, EffectAction, EffectIr,
+    EnvSchemaIr, FieldSchemaIr, PolicyBundleIr, PolicyRuleIr, PredicateIr, PredicateOp, Quantifier,
+    RequirementIr, RuntimeDecision, RuntimeDefaultsIr, SchemaTypeIr, ScopeIr, ToolCallStatus,
+    ToolPatternIr, ToolRegistryIr, ToolSchemaIr, TriggerIr, TriggerStatus,
 };
 use crate::syntax::{SourceEffect, SourcePredicateOp, SourceQuantifier, SourceStatus};
 use crate::value::OperandIr;
@@ -82,12 +83,44 @@ impl fmt::Display for LowerError {
 
 impl std::error::Error for LowerError {}
 
+pub fn lower_mael_file_ast(
+    ast: MaelFileAst,
+    ctx: LoweringContext,
+) -> Result<CompiledMaelBundleIr, LowerError> {
+    let MaelFileAst {
+        tools,
+        env,
+        agents,
+        runtime,
+        policies,
+        ..
+    } = ast;
+
+    Ok(CompiledMaelBundleIr {
+        tool_registry: ToolRegistryIr {
+            tools: tools.into_iter().map(lower_tool_decl).collect(),
+        },
+        env_schema: env.map(lower_env_decl),
+        agent_registry: AgentRegistryIr {
+            agent_ids: agents.map(|decl| decl.agent_ids).unwrap_or_default(),
+        },
+        runtime_defaults: runtime.map(lower_runtime_decl).unwrap_or_default(),
+        policy_bundle: lower_policy_bundle(policies, ctx)?,
+    })
+}
+
 pub fn lower_file_ast(
     ast: MaelFileAst,
     ctx: LoweringContext,
 ) -> Result<PolicyBundleIr, LowerError> {
-    let policies = ast
-        .policies
+    lower_policy_bundle(ast.policies, ctx)
+}
+
+fn lower_policy_bundle(
+    policies: Vec<PolicyAst>,
+    ctx: LoweringContext,
+) -> Result<PolicyBundleIr, LowerError> {
+    let policies = policies
         .into_iter()
         .map(lower_policy)
         .collect::<Result<Vec<_>, _>>()?;
@@ -98,6 +131,59 @@ pub fn lower_file_ast(
         environment_id: ctx.environment_id,
         policies,
     })
+}
+
+fn lower_tool_decl(tool: ToolDeclAst) -> ToolSchemaIr {
+    ToolSchemaIr {
+        name: tool.name,
+        args: tool.args.into_iter().map(lower_field_decl).collect(),
+        result: tool.result.into_iter().map(lower_field_decl).collect(),
+    }
+}
+
+fn lower_env_decl(env: EnvDeclAst) -> EnvSchemaIr {
+    EnvSchemaIr {
+        fields: env.fields.into_iter().map(lower_field_decl).collect(),
+    }
+}
+
+fn lower_field_decl(field: FieldDeclAst) -> FieldSchemaIr {
+    FieldSchemaIr {
+        name: field.name,
+        ty: lower_type_ast(field.ty),
+        optional: field.optional,
+    }
+}
+
+fn lower_type_ast(ty: TypeAst) -> SchemaTypeIr {
+    match ty {
+        TypeAst::String { .. } => SchemaTypeIr::String,
+        TypeAst::Number { .. } => SchemaTypeIr::Number,
+        TypeAst::Boolean { .. } => SchemaTypeIr::Boolean,
+        TypeAst::Null { .. } => SchemaTypeIr::Null,
+        TypeAst::Any { .. } => SchemaTypeIr::Any,
+        TypeAst::Array { items, .. } => SchemaTypeIr::Array {
+            items: Box::new(lower_type_ast(*items)),
+        },
+        TypeAst::Object { fields, .. } => SchemaTypeIr::Object {
+            fields: fields.into_iter().map(lower_field_decl).collect(),
+        },
+    }
+}
+
+fn lower_runtime_decl(runtime: RuntimeDeclAst) -> RuntimeDefaultsIr {
+    RuntimeDefaultsIr {
+        unmatched_tool: lower_runtime_decision(runtime.unmatched_tool),
+        malformed_event: lower_runtime_decision(runtime.malformed_event),
+    }
+}
+
+fn lower_runtime_decision(decision: RuntimeDecisionAst) -> RuntimeDecision {
+    match decision {
+        RuntimeDecisionAst::Allow => RuntimeDecision::Allow,
+        RuntimeDecisionAst::Block => RuntimeDecision::Block,
+        RuntimeDecisionAst::Warn => RuntimeDecision::Warn,
+    }
 }
 
 fn lower_policy(policy: PolicyAst) -> Result<PolicyRuleIr, LowerError> {
@@ -291,8 +377,9 @@ fn is_unary_predicate(op: SourcePredicateOp) -> bool {
 mod tests {
     use super::*;
     use crate::ast::{
-        CountCompareAst, DescriptionAst, EffectsAst, MatchAst, OperandAst, PolicyAst, PredicateAst,
-        RequirementAst, ScopeAst, WhenAst,
+        AgentsDeclAst, CountCompareAst, DescriptionAst, EffectsAst, FieldDeclAst, MatchAst,
+        OperandAst, PolicyAst, PredicateAst, RequirementAst, RuntimeDecisionAst, RuntimeDeclAst,
+        ScopeAst, ToolDeclAst, TypeAst, WhenAst,
     };
     use serde_json::json;
 
@@ -381,9 +468,43 @@ mod tests {
 
     fn file(policy: PolicyAst) -> MaelFileAst {
         MaelFileAst {
+            tools: vec![],
+            env: None,
+            agents: None,
+            runtime: None,
             policies: vec![policy],
             span: span(),
         }
+    }
+
+    fn field(name: &str, ty: TypeAst) -> FieldDeclAst {
+        FieldDeclAst {
+            name: name.to_string(),
+            ty,
+            optional: false,
+            span: span(),
+        }
+    }
+
+    fn optional_field(name: &str, ty: TypeAst) -> FieldDeclAst {
+        FieldDeclAst {
+            name: name.to_string(),
+            ty,
+            optional: true,
+            span: span(),
+        }
+    }
+
+    fn string_ty() -> TypeAst {
+        TypeAst::String { span: span() }
+    }
+
+    fn number_ty() -> TypeAst {
+        TypeAst::Number { span: span() }
+    }
+
+    fn boolean_ty() -> TypeAst {
+        TypeAst::Boolean { span: span() }
     }
 
     fn policy(requirements: Vec<RequirementAst>) -> PolicyAst {
@@ -565,5 +686,140 @@ mod tests {
             PredicateOp::Exists
         );
         assert!(bundle.policies[0].requirements[0].where_[0].right.is_none());
+    }
+
+    #[test]
+    fn lowers_tool_declarations_into_registry() {
+        let mut file = file(policy(vec![requirement("verify_refund_candidate")]));
+        file.tools = vec![ToolDeclAst {
+            name: "send_refund".to_string(),
+            args: vec![
+                field("case_id", string_ty()),
+                field("amount", number_ty()),
+                optional_field("verification_id", string_ty()),
+            ],
+            result: vec![field("refund_id", string_ty())],
+            span: span(),
+        }];
+
+        let bundle = lower_mael_file_ast(file, ctx()).unwrap();
+        let tool = &bundle.tool_registry.tools[0];
+
+        assert_eq!(tool.name, "send_refund");
+        assert_eq!(tool.args.len(), 3);
+        assert_eq!(tool.args[2].name, "verification_id");
+        assert!(tool.args[2].optional);
+        assert_eq!(tool.args[1].ty, SchemaTypeIr::Number);
+    }
+
+    #[test]
+    fn lowers_env_declaration_into_schema() {
+        let mut file = file(policy(vec![requirement("verify_refund_candidate")]));
+        file.env = Some(crate::ast::EnvDeclAst {
+            fields: vec![
+                field("max_refund_amount", number_ty()),
+                field("region", string_ty()),
+            ],
+            span: span(),
+        });
+
+        let bundle = lower_mael_file_ast(file, ctx()).unwrap();
+        let env = bundle.env_schema.as_ref().unwrap();
+
+        assert_eq!(env.fields.len(), 2);
+        assert_eq!(env.fields[0].name, "max_refund_amount");
+        assert_eq!(env.fields[0].ty, SchemaTypeIr::Number);
+    }
+
+    #[test]
+    fn lowers_agents_declaration_into_registry() {
+        let mut file = file(policy(vec![requirement("verify_refund_candidate")]));
+        file.agents = Some(AgentsDeclAst {
+            agent_ids: vec!["support_agent".to_string(), "compliance_agent".to_string()],
+            span: span(),
+        });
+
+        let bundle = lower_mael_file_ast(file, ctx()).unwrap();
+
+        assert_eq!(
+            bundle.agent_registry.agent_ids,
+            vec!["support_agent".to_string(), "compliance_agent".to_string()]
+        );
+    }
+
+    #[test]
+    fn lowers_runtime_declaration_into_defaults() {
+        let mut file = file(policy(vec![requirement("verify_refund_candidate")]));
+        file.runtime = Some(RuntimeDeclAst {
+            unmatched_tool: RuntimeDecisionAst::Warn,
+            malformed_event: RuntimeDecisionAst::Block,
+            span: span(),
+        });
+
+        let bundle = lower_mael_file_ast(file, ctx()).unwrap();
+
+        assert_eq!(
+            bundle.runtime_defaults.unmatched_tool,
+            RuntimeDecision::Warn
+        );
+        assert_eq!(
+            bundle.runtime_defaults.malformed_event,
+            RuntimeDecision::Block
+        );
+    }
+
+    #[test]
+    fn omitted_runtime_defaults_to_block_block() {
+        let bundle = lower_mael_file_ast(
+            file(policy(vec![requirement("verify_refund_candidate")])),
+            ctx(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            bundle.runtime_defaults.unmatched_tool,
+            RuntimeDecision::Block
+        );
+        assert_eq!(
+            bundle.runtime_defaults.malformed_event,
+            RuntimeDecision::Block
+        );
+    }
+
+    #[test]
+    fn lowers_full_contract_into_compiled_mael_bundle() {
+        let mut file = file(policy(vec![requirement("verify_refund_candidate")]));
+        file.tools = vec![
+            ToolDeclAst {
+                name: "send_refund".to_string(),
+                args: vec![field("case_id", string_ty()), field("amount", number_ty())],
+                result: vec![field("refund_id", string_ty())],
+                span: span(),
+            },
+            ToolDeclAst {
+                name: "verify_refund_candidate".to_string(),
+                args: vec![field("case_id", string_ty())],
+                result: vec![
+                    field("eligible", boolean_ty()),
+                    field("verification_id", string_ty()),
+                ],
+                span: span(),
+            },
+        ];
+        file.env = Some(crate::ast::EnvDeclAst {
+            fields: vec![field("max_refund_amount", number_ty())],
+            span: span(),
+        });
+        file.agents = Some(AgentsDeclAst {
+            agent_ids: vec!["support_agent".to_string()],
+            span: span(),
+        });
+
+        let bundle = lower_mael_file_ast(file, ctx()).unwrap();
+
+        assert_eq!(bundle.tool_registry.tools.len(), 2);
+        assert!(bundle.env_schema.is_some());
+        assert_eq!(bundle.agent_registry.agent_ids, vec!["support_agent"]);
+        assert_eq!(bundle.policy_bundle.policies.len(), 1);
     }
 }

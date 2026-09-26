@@ -276,3 +276,88 @@ effect.on_fail:
 
 `exists_before`, `not_exists_before`, `all_before`, `count_before`, and
 `latest_before` are not kernel operators. They can be syntax sugar later.
+
+## CompiledMaelBundleIR
+
+Compiled Mael output wraps PolicyIR with the full contract declarations needed
+for validation and runtime checks.
+
+```json
+{
+  "tool_registry": {
+    "tools": [
+      {
+        "name": "send_refund",
+        "args": [
+          {
+            "name": "case_id",
+            "type": {"type": "string"},
+            "optional": false
+          },
+          {
+            "name": "amount",
+            "type": {"type": "number"},
+            "optional": false
+          }
+        ],
+        "result": [
+          {
+            "name": "refund_id",
+            "type": {"type": "string"},
+            "optional": false
+          }
+        ]
+      }
+    ]
+  },
+  "env_schema": {
+    "fields": [
+      {
+        "name": "max_refund_amount",
+        "type": {"type": "number"},
+        "optional": false
+      }
+    ]
+  },
+  "agent_registry": {
+    "agent_ids": ["support_agent", "compliance_agent"]
+  },
+  "runtime_defaults": {
+    "unmatched_tool": "block",
+    "malformed_event": "block"
+  },
+  "policy_bundle": {
+    "policy_bundle_id": "refund_policy_bundle_v1",
+    "version": "0.1.0",
+    "environment_id": "customer_support_refunds_v1",
+    "policies": []
+  }
+}
+```
+
+PolicyIR remains the enforcement logic. The registries are the contract around
+that logic.
+
+## Compiled Artifacts
+
+The compiler supports two artifact encodings:
+
+```text
+json   human-readable debug artifact
+cbor   canonical CBOR production artifact
+```
+
+The production artifact should use canonical CBOR so the same compiled bundle has
+stable bytes. Stable bytes allow deterministic SHA-256 hashes for signing,
+caching, deployment checks, and runtime provenance.
+
+CLI shape:
+
+```bash
+mael compile policy.mael --format json
+mael compile policy.mael --format cbor --out policy.maelc --print-hash
+mael hash policy.maelc
+```
+
+CBOR output requires `--out` because it is binary. JSON can be printed to stdout
+for inspection.

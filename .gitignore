@@ -25,3 +25,5 @@ node_modules/
 dist/
 build/
 
+# Local compiler scratch files
+mael-engine/examples/

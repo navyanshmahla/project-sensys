@@ -1,6 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 pub const KEYWORD_POLICY: &str = "policy";
+pub const KEYWORD_TOOL: &str = "tool";
+pub const KEYWORD_ARGS: &str = "args";
+pub const KEYWORD_RESULT: &str = "result";
+pub const KEYWORD_ENV: &str = "env";
+pub const KEYWORD_RUNTIME: &str = "runtime";
+pub const KEYWORD_DESCRIPTION: &str = "description";
 pub const KEYWORD_WHEN: &str = "when";
 pub const KEYWORD_REQUIRE: &str = "require";
 pub const KEYWORD_AGENTS: &str = "agents";
@@ -70,6 +76,12 @@ mod tests {
     #[test]
     fn source_keywords_are_documented_spellings() {
         assert_eq!(KEYWORD_POLICY, "policy");
+        assert_eq!(KEYWORD_TOOL, "tool");
+        assert_eq!(KEYWORD_ARGS, "args");
+        assert_eq!(KEYWORD_RESULT, "result");
+        assert_eq!(KEYWORD_ENV, "env");
+        assert_eq!(KEYWORD_RUNTIME, "runtime");
+        assert_eq!(KEYWORD_DESCRIPTION, "description");
         assert_eq!(KEYWORD_WHEN, "when");
         assert_eq!(KEYWORD_REQUIRE, "require");
         assert_eq!(KEYWORD_AGENTS, "agents");

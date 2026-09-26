@@ -10,6 +10,8 @@ name = "mael_engine"
 path = "src/lib.rs"
 
 [dependencies]
+cbor2 = "1"
+hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
+sha2 = "0.10"

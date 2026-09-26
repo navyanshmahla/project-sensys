@@ -38,6 +38,81 @@ pub struct EventIr {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompiledMaelBundleIr {
+    pub tool_registry: ToolRegistryIr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_schema: Option<EnvSchemaIr>,
+    pub agent_registry: AgentRegistryIr,
+    pub runtime_defaults: RuntimeDefaultsIr,
+    pub policy_bundle: PolicyBundleIr,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolRegistryIr {
+    pub tools: Vec<ToolSchemaIr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSchemaIr {
+    pub name: String,
+    pub args: Vec<FieldSchemaIr>,
+    pub result: Vec<FieldSchemaIr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvSchemaIr {
+    pub fields: Vec<FieldSchemaIr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentRegistryIr {
+    pub agent_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeDefaultsIr {
+    pub unmatched_tool: RuntimeDecision,
+    pub malformed_event: RuntimeDecision,
+}
+
+impl Default for RuntimeDefaultsIr {
+    fn default() -> Self {
+        Self {
+            unmatched_tool: RuntimeDecision::Block,
+            malformed_event: RuntimeDecision::Block,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeDecision {
+    Allow,
+    Block,
+    Warn,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldSchemaIr {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: SchemaTypeIr,
+    pub optional: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SchemaTypeIr {
+    String,
+    Number,
+    Boolean,
+    Null,
+    Any,
+    Array { items: Box<SchemaTypeIr> },
+    Object { fields: Vec<FieldSchemaIr> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PolicyBundleIr {
     pub policy_bundle_id: String,
     pub version: String,

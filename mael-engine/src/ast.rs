@@ -26,8 +26,95 @@ impl SourceSpan {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaelFileAst {
+    pub tools: Vec<ToolDeclAst>,
+    pub env: Option<EnvDeclAst>,
+    pub agents: Option<AgentsDeclAst>,
+    pub runtime: Option<RuntimeDeclAst>,
     pub policies: Vec<PolicyAst>,
     pub span: SourceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolDeclAst {
+    pub name: String,
+    pub args: Vec<FieldDeclAst>,
+    pub result: Vec<FieldDeclAst>,
+    pub span: SourceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnvDeclAst {
+    pub fields: Vec<FieldDeclAst>,
+    pub span: SourceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentsDeclAst {
+    pub agent_ids: Vec<String>,
+    pub span: SourceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeDeclAst {
+    pub unmatched_tool: RuntimeDecisionAst,
+    pub malformed_event: RuntimeDecisionAst,
+    pub span: SourceSpan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeDecisionAst {
+    Allow,
+    Block,
+    Warn,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldDeclAst {
+    pub name: String,
+    pub ty: TypeAst,
+    pub optional: bool,
+    pub span: SourceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeAst {
+    String {
+        span: SourceSpan,
+    },
+    Number {
+        span: SourceSpan,
+    },
+    Boolean {
+        span: SourceSpan,
+    },
+    Null {
+        span: SourceSpan,
+    },
+    Any {
+        span: SourceSpan,
+    },
+    Array {
+        items: Box<TypeAst>,
+        span: SourceSpan,
+    },
+    Object {
+        fields: Vec<FieldDeclAst>,
+        span: SourceSpan,
+    },
+}
+
+impl TypeAst {
+    pub fn span(&self) -> SourceSpan {
+        match self {
+            Self::String { span }
+            | Self::Number { span }
+            | Self::Boolean { span }
+            | Self::Null { span }
+            | Self::Any { span }
+            | Self::Array { span, .. }
+            | Self::Object { span, .. } => *span,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
