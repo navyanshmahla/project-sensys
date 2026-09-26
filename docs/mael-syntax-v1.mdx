@@ -17,6 +17,8 @@ cleanly into PolicyIR.
 
 ```mael
 policy refund_requires_verification {
+  description "Developer note: refund execution needs prior eligibility verification."
+
   when send_refund proposed
 
   require exists before event.step {
@@ -39,6 +41,8 @@ policy refund_requires_verification {
 
 ```text
 policy <policy_id> {
+  description "<developer note>"    # optional
+
   when <tool_name> proposed
 
   require <quantifier> <scope> {
@@ -65,6 +69,16 @@ on
 pass
 fail
 ```
+
+## Description
+
+```mael
+description "Developer note for this policy."
+```
+
+`description` is optional. It is a developer note that lowers directly into
+PolicyIR `description`. If omitted, the lowered PolicyIR description is an empty
+string.
 
 ## Status
 

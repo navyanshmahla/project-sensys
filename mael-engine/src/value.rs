@@ -7,7 +7,9 @@ pub type ExtraFields = BTreeMap<String, JsonValue>;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OperandIr {
-    Path { path: String },
+    Path {
+        path: String,
+    },
     Const {
         #[serde(rename = "const")]
         const_value: JsonValue,

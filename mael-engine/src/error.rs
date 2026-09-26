@@ -17,11 +17,13 @@ impl fmt::Display for MaelTypeError {
                 write!(f, "count requirements must include a compare clause")
             }
             Self::UnexpectedCountCompare => {
-                write!(f, "non-count requirements must not include a compare clause")
+                write!(
+                    f,
+                    "non-count requirements must not include a compare clause"
+                )
             }
         }
     }
 }
 
 impl std::error::Error for MaelTypeError {}
-
