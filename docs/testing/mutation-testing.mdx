@@ -1,0 +1,23 @@
+---
+title: Mutation Testing
+---
+
+Mutation testing is the slow check for whether the Rust test suite actually
+detects broken compiler behavior. Keep it out of the default `cargo test` path.
+
+Run it locally after the normal suite passes:
+
+```bash
+cargo install cargo-mutants
+cd mael-engine
+cargo mutants --file src/semantic.rs --file src/lower.rs --file src/parser.rs --file src/artifact.rs
+```
+
+Useful mutants this suite should catch:
+
+- changing `exists` to `none`
+- changing `eq` to `neq`
+- changing `gt` to `gte`
+- dropping semantic path validation
+- changing trigger or matched tool names during lowering
+- hashing anything other than the emitted artifact bytes

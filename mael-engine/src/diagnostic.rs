@@ -1,5 +1,6 @@
 use crate::ast::SourceSpan;
 use crate::lower::LowerError;
+use crate::semantic::SemanticError;
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +53,7 @@ impl std::error::Error for ParseError {}
 pub enum CompileError {
     Lex(LexError),
     Parse(ParseError),
+    Semantic(SemanticError),
     Lower(LowerError),
 }
 
@@ -60,6 +62,7 @@ impl fmt::Display for CompileError {
         match self {
             Self::Lex(err) => write!(f, "{err}"),
             Self::Parse(err) => write!(f, "{err}"),
+            Self::Semantic(err) => write!(f, "{err}"),
             Self::Lower(err) => write!(f, "{err}"),
         }
     }
@@ -76,6 +79,12 @@ impl From<LexError> for CompileError {
 impl From<ParseError> for CompileError {
     fn from(value: ParseError) -> Self {
         Self::Parse(value)
+    }
+}
+
+impl From<SemanticError> for CompileError {
+    fn from(value: SemanticError) -> Self {
+        Self::Semantic(value)
     }
 }
 

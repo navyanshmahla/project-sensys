@@ -7,6 +7,7 @@ use crate::diagnostic::{CompileError, ParseError};
 use crate::ir::CompiledMaelBundleIr;
 use crate::lexer::{lex_mael, Token, TokenKind};
 use crate::lower::{lower_mael_file_ast, LoweringContext};
+use crate::semantic::validate_mael_file_ast;
 use crate::syntax::{SourceEffect, SourcePredicateOp, SourceQuantifier, SourceStatus};
 use serde_json::{json, Number, Value};
 
@@ -20,6 +21,7 @@ pub fn compile_mael_source(
     ctx: LoweringContext,
 ) -> Result<CompiledMaelBundleIr, CompileError> {
     let ast = parse_mael(source)?;
+    validate_mael_file_ast(&ast)?;
     Ok(lower_mael_file_ast(ast, ctx)?)
 }
 
@@ -45,10 +47,19 @@ impl Parser {
             if self.check_ident("tool") {
                 tools.push(self.parse_tool_decl()?);
             } else if self.check_ident("env") {
+                if env.is_some() {
+                    return Err(self.error_current("duplicate `env` declaration"));
+                }
                 env = Some(self.parse_env_decl()?);
             } else if self.check_ident("agents") {
+                if agents.is_some() {
+                    return Err(self.error_current("duplicate `agents` declaration"));
+                }
                 agents = Some(self.parse_agents_decl()?);
             } else if self.check_ident("runtime") {
+                if runtime.is_some() {
+                    return Err(self.error_current("duplicate `runtime` declaration"));
+                }
                 runtime = Some(self.parse_runtime_decl()?);
             } else if self.check_ident("policy") {
                 policies.push(self.parse_policy()?);

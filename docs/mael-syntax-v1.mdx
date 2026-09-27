@@ -14,6 +14,17 @@ V1 syntax is a full contract: tool declarations, environment declarations, agent
 declarations, runtime defaults, and policies. Every syntax primitive must lower
 cleanly into compiled Mael IR.
 
+The compiler pipeline is:
+
+```text
+.mael source
+-> lexer/parser
+-> AST
+-> semantic validation against the declared contract
+-> compiled Mael IR
+-> JSON or canonical CBOR artifact
+```
+
 ## File Shape
 
 ```text
@@ -168,6 +179,35 @@ warn
 ```
 
 If omitted, both defaults lower to `block`.
+
+## Semantic Validation
+
+Semantic validation runs during `.mael` compilation, before IR is emitted.
+
+It checks the policy against declarations in the same file:
+
+- `when` and `match` tool names must exist.
+- `event.args.*`, `candidate.args.*`, `candidate.result.*`, and `env.*` paths
+  must exist and resolve to known types.
+- `event.result.*` is rejected in V1 because the trigger event is a proposed
+  tool call.
+- requirement-level `agents [...]` must reference declared top-level agents.
+- duplicate tools, fields, env fields, agents, and policy IDs are rejected.
+- predicate operators must fit operand types.
+
+Examples:
+
+```mael
+where candidate.result.elgible == true
+```
+
+fails if the declared result field is `eligible`.
+
+```mael
+where event.args.amount > "500"
+```
+
+fails if `amount` is declared as `number`.
 
 ## Policy Block
 

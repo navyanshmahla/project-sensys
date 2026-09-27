@@ -1,0 +1,46 @@
+---
+title: Testing Strategy
+---
+
+Mael uses several test layers because parser/compiler bugs usually hide in
+edge cases rather than happy-path examples.
+
+## Rust Tests
+
+Run the normal engine suite from `mael-engine`:
+
+```bash
+cargo test
+```
+
+The integration tests are grouped by intent:
+
+- `cli.rs`: command-line behavior and artifact output
+- `pipeline.rs`: source-to-IR compilation, canonical CBOR, and hash stability
+- `semantic.rs`: schema, path, type, tool, env, and agent validation
+- `property.rs`: generated AST/source tests using `proptest`
+- `metamorphic.rs`: invariants that should hold across harmless source changes
+- `robustness.rs`: malformed inputs should return errors, not panics
+
+For a heavier property run:
+
+```bash
+PROPTEST_CASES=5000 cargo test --test property
+```
+
+## Lean Model
+
+Run the formal model from `mael-formal`:
+
+```bash
+lake build
+```
+
+The Lean model proves selected parser, validation, lowering, compiler, and
+runtime properties over a typed-token model. It is not yet a byte-for-byte proof
+that the Rust lexer/parser is equivalent to the Lean model.
+
+## Mutation Testing
+
+Use mutation testing when changing compiler-critical logic. See
+[Mutation Testing](/testing/mutation-testing).

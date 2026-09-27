@@ -20,6 +20,8 @@
               "docs/ir-v1",
               "docs/mael-syntax-v1",
               "docs/mael-examples-v1",
+              "docs/testing/strategy",
+              "docs/testing/mutation-testing",
               "docs/ai-agents"
             ]
           }
@@ -42,4 +44,3 @@
     "socials": {}
   }
 }
-
