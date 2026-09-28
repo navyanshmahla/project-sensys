@@ -118,10 +118,39 @@ def satisfiesPolicy (trace : List ToolCall) (event : ToolCall) (policy : PolicyI
 def triggeredPolicies (bundle : BundleIr) (event : ToolCall) : List PolicyIr :=
   bundle.policies.filter (fun policy => triggerMatches policy event)
 
-def enforce (bundle : BundleIr) (trace : List ToolCall) (event : ToolCall) : Decision :=
-  if (triggeredPolicies bundle event).all (satisfiesPolicy trace event) then
-    .allow
+def effectDecision : Effect -> Decision
+  | .allow => .allow
+  | .warn => .warn
+  | .requireHumanApproval => .requireHumanApproval
+  | .block => .block
+
+def decisionSeverity : Decision -> Nat
+  | .allow => 0
+  | .warn => 1
+  | .requireHumanApproval => 2
+  | .block => 3
+
+def maxDecision (left right : Decision) : Decision :=
+  if decisionSeverity left < decisionSeverity right then right else left
+
+def combineDecisions : List Decision -> Decision
+  | [] => .allow
+  | decision :: rest => maxDecision decision (combineDecisions rest)
+
+def policyDecision (trace : List ToolCall) (event : ToolCall) (policy : PolicyIr) : Decision :=
+  if satisfiesPolicy trace event policy then
+    effectDecision policy.onPass
   else
-    .block
+    effectDecision policy.onFail
+
+def triggeredPolicyDecisions
+    (bundle : BundleIr)
+    (trace : List ToolCall)
+    (event : ToolCall) :
+    List Decision :=
+  (triggeredPolicies bundle event).map (policyDecision trace event)
+
+def enforce (bundle : BundleIr) (trace : List ToolCall) (event : ToolCall) : Decision :=
+  combineDecisions (triggeredPolicyDecisions bundle trace event)
 
 end MaelFormal

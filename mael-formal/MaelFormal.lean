@@ -5,9 +5,11 @@ import MaelFormal.Ir
 import MaelFormal.Validate
 import MaelFormal.Lower
 import MaelFormal.Runtime
+import MaelFormal.Stateful
 import MaelFormal.Theorems.Validate
 import MaelFormal.Theorems.Parser
 import MaelFormal.Theorems.Lower
 import MaelFormal.Theorems.Compiler
 import MaelFormal.Theorems.Runtime
 import MaelFormal.Theorems.Kernel
+import MaelFormal.Theorems.Stateful

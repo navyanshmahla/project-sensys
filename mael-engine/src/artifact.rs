@@ -1,4 +1,5 @@
 use crate::ir::CompiledMaelBundleIr;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fmt;
 
@@ -39,6 +40,10 @@ pub fn to_debug_json(bundle: &CompiledMaelBundleIr) -> Result<Vec<u8>, ArtifactE
 
 pub fn to_canonical_cbor(bundle: &CompiledMaelBundleIr) -> Result<Vec<u8>, ArtifactError> {
     Ok(cbor2::ser::to_canonical_vec(bundle)?)
+}
+
+pub fn to_canonical_cbor_value<T: Serialize>(value: &T) -> Result<Vec<u8>, ArtifactError> {
+    Ok(cbor2::ser::to_canonical_vec(value)?)
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {

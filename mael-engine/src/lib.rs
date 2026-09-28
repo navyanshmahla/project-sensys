@@ -2,7 +2,7 @@
 //!
 //! This crate currently defines the V1 IR, developer-facing `.mael` syntax
 //! primitives, span-aware AST nodes, semantic validation, and AST-to-IR
-//! lowering. Runtime enforcement is intentionally out of scope for now.
+//! lowering plus runtime enforcement kernels.
 
 pub mod artifact;
 pub mod ast;
@@ -12,6 +12,7 @@ pub mod ir;
 pub mod lexer;
 pub mod lower;
 pub mod parser;
+pub mod runtime;
 pub mod semantic;
 pub mod syntax;
 pub mod value;
@@ -24,6 +25,7 @@ pub use ir::*;
 pub use lexer::*;
 pub use lower::*;
 pub use parser::*;
+pub use runtime::*;
 pub use semantic::*;
 pub use syntax::*;
 pub use value::*;
