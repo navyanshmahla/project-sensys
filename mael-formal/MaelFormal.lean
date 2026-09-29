@@ -6,6 +6,7 @@ import MaelFormal.Validate
 import MaelFormal.Lower
 import MaelFormal.Runtime
 import MaelFormal.Stateful
+import MaelFormal.FFI
 import MaelFormal.Theorems.Validate
 import MaelFormal.Theorems.Parser
 import MaelFormal.Theorems.Lower

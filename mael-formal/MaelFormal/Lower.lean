@@ -12,6 +12,9 @@ def lowerPredicate (predicate : PredicateAst) : PredicateIr :=
     op := predicate.op
     right := predicate.right.map lowerOperand }
 
+def lowerCountCompare (compare : CountCompare) : CountCompareIr :=
+  { op := compare.op, right := .const (.num compare.rhs 0) }
+
 def lowerTrigger (trigger : TriggerAst) : TriggerIr :=
   { tool := trigger.tool, status := trigger.status }
 
@@ -22,7 +25,7 @@ def lowerRequirement (requirement : RequirementAst) : RequirementIr :=
     patternStatus := requirement.patternStatus
     agentIds := requirement.agentIds
     predicates := requirement.predicates.map lowerPredicate
-    compare := requirement.compare }
+    compare := requirement.compare.map lowerCountCompare }
 
 def lowerPolicy (policy : PolicyAst) : PolicyIr :=
   { id := policy.id

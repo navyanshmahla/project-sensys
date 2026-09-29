@@ -361,3 +361,129 @@ mael hash policy.maelc
 
 CBOR output requires `--out` because it is binary. JSON can be printed to stdout
 for inspection.
+
+## Runtime Trace Rules
+
+The kernel owns the trace. It does not trust ordering supplied by the caller.
+
+An appended event (`completed` or `failed`) is rejected unless:
+
+- `step` is strictly greater than the last appended step;
+- `metadata.run_id` equals the run_id of the first appended event;
+- `tool_call_id` has not been seen before;
+- `metadata.timestamp` is RFC 3339 (`Z` or `±HH:MM` offset, optional fractional
+  seconds) and is not earlier than the previous event.
+
+A proposed event that breaks any of these rules is not evaluated. The kernel
+returns `runtime_defaults.malformed_event` for it. `decide` never fails because
+of trace data. Unsupported scopes or invalid time windows are rejected when the
+bundle is loaded.
+
+Scope semantics (candidate relative to the proposed event):
+
+```text
+before           candidate.step < event.step
+within_steps N   candidate.step < event.step && event.step - candidate.step <= N
+within_time W    candidate.step < event.step && 0 <= event.ts - candidate.ts <= W
+```
+
+Windows accept `ms`, `s`, `m`, `h`, `d` and must be positive. Numbers compare by
+exact value: integers never round through floating point.
+
+## Trace Merkle Log
+
+Every run's history is an append-only Merkle log in the Certificate Transparency
+format ([RFC 9162](https://datatracker.ietf.org/doc/html/rfc9162)):
+
+```text
+leaf = H(0x00 || event_hash)
+node = H(0x01 || left || right)
+root = Merkle tree head over every appended event, in order
+```
+
+### Event hash
+
+`event_hash` does not depend on the bundle. The event is split into fields:
+- the core fields (`tool_call_id`, `step`, `tool`, `status`, `metadata.agent_id`,
+  `metadata.run_id`, `metadata.timestamp`);
+- one marker per section (`args`, `result`, `error`, metadata extras). The marker
+  records the section's sorted key list, that it is absent, or the whole value if
+  the section is not an object;
+- one field per top-level key of each section.
+
+Each field digest is `H(0x02 || cbor([path, kind, value]))`. `event_hash` is the
+RFC 9162 tree head over the digests, sorted by path.
+
+### Kept fields
+
+The kernel keeps only what a policy can read. For each `(tool, status)` pattern
+used by a requirement, it keeps:
+- the core fields;
+- the section markers;
+- every top-level key that some `candidate.*` path references. A path that stops at
+  a section, such as `candidate.args`, keeps the whole section.
+
+A multiproof covers every dropped field, so each kept field can still be checked
+against its tree entry. Events whose tool and status no requirement matches keep
+only their 32-byte tree entry.
+
+### Retention
+
+A pattern used by any `before` requirement keeps its events for the whole run
+(projected). Otherwise an event is dropped once no future proposed call can reach
+it. That is, neither of these holds:
+- `last_step + 1 - step <= max within_steps window`;
+- `last_ts - ts <= max within_time window`.
+
+## Decisions
+
+The kernel indexes kept events by pattern. An `==` predicate between a candidate
+path and a candidate-free operand (`event.*`, `env.*` or a constant) becomes a join
+index. `decide` looks up the join key instead of scanning, so its cost depends on
+the number of matching events, not the trace length.
+
+Certificates carry `bundle_hash`, `tree_size` and `root`: the exact policy and
+exact history the decision was made against. There are two modes:
+
+```text
+fast (default)  decision, each requirement's result, the deciding witness
+full            every in-scope candidate, all witnesses, failed predicate indexes
+```
+
+Both modes always reach the same decisions.
+
+## Kernel Snapshot v3
+
+Snapshots are canonical CBOR, and the Rust and Lean kernels share the format:
+
+```text
+format        "mael.kernel.snapshot.v3"
+bundle_hash   SHA-256 of the canonical bundle
+bundle        CompiledMaelBundleIR
+context       { env }
+root          tree head over all entries
+entries       32-byte event_hash per appended event
+fingerprints  8-byte tool_call_id fingerprints (duplicate detection)
+tip           last event, core fields + multiproof (fixes ordering state)
+events        retained events: projected event, section shapes, multiproof
+```
+
+Import recomputes the root from `entries`. It verifies every retained event and the
+tip against their entries, and checks that every field the bundle needs is present.
+
+Hashes alone cannot show that a snapshot is the latest one, or that no retained
+event was removed. For that, keep a **signed tree head**:
+
+```text
+SignedTreeHead { format: "mael.sth.v1", head: { run_id, bundle_hash, tree_size, root },
+                 snapshot_digest, signature }   # Ed25519 over canonical CBOR
+```
+
+`export_checkpoint(signer)` returns the snapshot together with a head whose
+`snapshot_digest` is the SHA-256 of those exact bytes.
+`import_snapshot_trusted(bytes, head, verifier)` accepts the snapshot in two cases:
+- **Exact:** same size and root, and matching bytes.
+- **Extends:** a larger tree whose first `head.tree_size` entries hash to
+  `head.root`. `consistency_proof(old_size)` gives auditors the RFC 9162 proof.
+
+It rejects anything older or rewritten.

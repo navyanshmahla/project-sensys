@@ -19,7 +19,7 @@ theorem lower_preserves_agent_filters (requirement : RequirementAst) :
   rfl
 
 theorem lower_preserves_count_compare (requirement : RequirementAst) :
-    (lowerRequirement requirement).compare = requirement.compare := by
+    (lowerRequirement requirement).compare = requirement.compare.map lowerCountCompare := by
   rfl
 
 theorem lower_preserves_trigger_tool (policy : PolicyAst) :
