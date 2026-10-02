@@ -9,6 +9,8 @@ pub mod diagnostic;
 pub mod error;
 pub mod ir;
 pub mod lexer;
+#[allow(dead_code)]
+pub(crate) mod logical_plan;
 pub mod lower;
 pub mod parser;
 pub mod policy_ir;
