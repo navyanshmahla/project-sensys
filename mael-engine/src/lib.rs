@@ -12,6 +12,8 @@ pub mod lexer;
 #[allow(dead_code)]
 pub(crate) mod logical_plan;
 pub mod lower;
+#[allow(dead_code)]
+pub(crate) mod optimizer;
 pub mod parser;
 pub mod policy_ir;
 pub mod runtime;

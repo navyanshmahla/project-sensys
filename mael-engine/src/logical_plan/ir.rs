@@ -91,6 +91,8 @@ pub(crate) enum LogicalOperator {
         tool: String,
         status: HistoricalStatusIr,
         alias: String,
+        /// None retains the whole event; Some retains only these paths.
+        required_fields: Option<Vec<Vec<String>>>,
     },
     BindingRef {
         binding: BindingPlanId,
@@ -123,6 +125,12 @@ pub(crate) enum LogicalOperator {
     },
     Limit {
         input: PlanNodeId,
+        count: u64,
+    },
+    /// Evaluate all keys, then retain the first K rows in deterministic order.
+    TopK {
+        input: PlanNodeId,
+        keys: Vec<LogicalSortKey>,
         count: u64,
     },
     Project {

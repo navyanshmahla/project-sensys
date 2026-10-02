@@ -121,6 +121,9 @@ impl<'a> PolicyPlanner<'a> {
                 self.policy.trigger.tool
             )));
         }
+        for filter in &self.policy.trigger.filters {
+            self.validate_expr(filter, &BTreeSet::new(), &mut BTreeSet::new(), false)?;
+        }
         let trigger = TriggerPlan {
             tool: self.policy.trigger.tool.clone(),
             filters: self
@@ -135,10 +138,10 @@ impl<'a> PolicyPlanner<'a> {
 
         let mut binding_plans = Vec::with_capacity(self.policy.bindings.len());
         for binding in &self.policy.bindings {
+            self.current_binding = Some(binding.name.clone());
             if self.bindings.contains_key(&binding.name) {
                 return Err(self.error(format!("duplicate binding `{}` in PolicyIR", binding.name)));
             }
-            self.current_binding = Some(binding.name.clone());
             let root = self.plan_query(&binding.query, &binding.result_type)?;
             let id = BindingPlanId(to_u32(binding_plans.len(), "binding", &self)?);
             let known = KnownBinding {
@@ -162,6 +165,7 @@ impl<'a> PolicyPlanner<'a> {
             .iter()
             .enumerate()
             .map(|(ordinal, expression)| {
+                self.validate_expr(expression, &BTreeSet::new(), &mut BTreeSet::new(), false)?;
                 Ok(RequirementPlan {
                     ordinal: to_u32(ordinal, "requirement", &self)?,
                     expression: lower_plain_expr(expression)
@@ -192,6 +196,7 @@ impl<'a> PolicyPlanner<'a> {
         result_type: &TypeIr,
     ) -> Result<PlanNodeId, LogicalPlanError> {
         self.validate_query_shape(query)?;
+        self.validate_query_expressions(query)?;
 
         let raw_sources = usize::from(is_tool_source(&query.from.source))
             + query
@@ -308,12 +313,17 @@ impl<'a> PolicyPlanner<'a> {
                 }));
             }
         } else {
-            sort_keys.extend(group_keys.iter().map(|group| LogicalSortKey {
-                key: LogicalSortKeyKind::Expression {
+            for group in &group_keys {
+                let key = LogicalSortKeyKind::Expression {
                     expression: LogicalExpr::GroupSlot { slot: group.slot },
-                },
-                direction: OrderDirectionIr::Asc,
-            }));
+                };
+                if !sort_keys.iter().any(|existing| existing.key == key) {
+                    sort_keys.push(LogicalSortKey {
+                        key,
+                        direction: OrderDirectionIr::Asc,
+                    });
+                }
+            }
         }
         if !sort_keys.is_empty() {
             root = self.push(LogicalOperator::Sort {
@@ -373,6 +383,7 @@ impl<'a> PolicyPlanner<'a> {
                     tool: tool.clone(),
                     status: *status,
                     alias: relation.alias.clone(),
+                    required_fields: None,
                 })?;
                 (node, relation.temporal.as_ref().or(query_default))
             }
@@ -449,12 +460,171 @@ impl<'a> PolicyPlanner<'a> {
         if query.having.is_some() && !has_aggregate && query.group_by.is_empty() {
             return Err(self.error("HAVING requires grouping or aggregation"));
         }
-        if matches!(
-            query.select.mode,
-            SelectModeIr::Latest | SelectModeIr::First
-        ) && query.stable_tie_breakers.is_empty()
+        // Raw row identity is unavailable after aggregation. Group slots provide
+        // the total order there; a global aggregate has only one row.
+        let aggregated = has_aggregate || !query.group_by.is_empty();
+        if !aggregated || !query.stable_tie_breakers.is_empty() {
+            let direction = if query.select.mode == SelectModeIr::Latest {
+                OrderDirectionIr::Desc
+            } else {
+                OrderDirectionIr::Asc
+            };
+            let mut expected = Vec::new();
+            for relation in
+                std::iter::once(&query.from).chain(query.joins.iter().map(|join| &join.relation))
+            {
+                match &relation.source {
+                    RelationSourceIr::ToolStream { .. } => {
+                        expected.push(StableOrderKeyIr {
+                            alias: relation.alias.clone(),
+                            key: StableKeyIr::Step,
+                            direction,
+                        });
+                        expected.push(StableOrderKeyIr {
+                            alias: relation.alias.clone(),
+                            key: StableKeyIr::ToolCallId,
+                            direction: OrderDirectionIr::Asc,
+                        });
+                    }
+                    RelationSourceIr::Binding { .. } => expected.push(StableOrderKeyIr {
+                        alias: relation.alias.clone(),
+                        key: StableKeyIr::BindingPosition,
+                        direction,
+                    }),
+                }
+            }
+            if query.stable_tie_breakers != expected {
+                return Err(self.error("stable ordering keys must match relation identities, declaration order, and SELECT direction"));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_query_expressions(&self, query: &QueryIr) -> Result<(), LogicalPlanError> {
+        let mut aliases = BTreeSet::new();
+        for relation in
+            std::iter::once(&query.from).chain(query.joins.iter().map(|join| &join.relation))
         {
-            return Err(self.error("single-row selection requires stable ordering keys"));
+            if relation.alias == "event"
+                || relation.alias == "env"
+                || self.bindings.contains_key(&relation.alias)
+            {
+                return Err(self.error(format!(
+                    "relation alias `{}` shadows an existing name",
+                    relation.alias
+                )));
+            }
+        }
+        aliases.insert(query.from.alias.clone());
+        for join in &query.joins {
+            if !aliases.insert(join.relation.alias.clone()) {
+                return Err(self.error(format!(
+                    "duplicate relation alias `{}` in PolicyIR",
+                    join.relation.alias
+                )));
+            }
+            self.validate_expr(&join.on, &aliases, &mut BTreeSet::new(), false)?;
+        }
+        for expression in query.filters.iter().chain(&query.group_by) {
+            self.validate_expr(expression, &aliases, &mut BTreeSet::new(), false)?;
+        }
+        for expression in std::iter::once(&query.select.value)
+            .chain(query.having.iter())
+            .chain(query.order_by.iter().map(|key| &key.expr))
+        {
+            self.validate_expr(expression, &aliases, &mut BTreeSet::new(), true)?;
+        }
+        Ok(())
+    }
+
+    // Validate planner-stage scope and aggregate structure, not schema types.
+    fn validate_expr(
+        &self,
+        expression: &ExprIr,
+        aliases: &BTreeSet<String>,
+        variables: &mut BTreeSet<String>,
+        allow_aggregate: bool,
+    ) -> Result<(), LogicalPlanError> {
+        match expression {
+            ExprIr::Literal { .. } => {}
+            ExprIr::Path { root, .. } => match root {
+                PathRootIr::Event | PathRootIr::Environment => {}
+                PathRootIr::Alias(name) => {
+                    if !aliases.contains(name) {
+                        return Err(self.error(format!("unknown or out-of-scope alias `{name}`")));
+                    }
+                }
+                PathRootIr::Binding(name) => {
+                    if !self.bindings.contains_key(name) {
+                        return Err(self.error(format!("unknown or forward binding `{name}`")));
+                    }
+                }
+                PathRootIr::Variable(name) => {
+                    if !variables.contains(name) {
+                        return Err(self.error(format!("unbound quantifier variable `{name}`")));
+                    }
+                }
+            },
+            ExprIr::Array { items } => {
+                for item in items {
+                    self.validate_expr(item, aliases, variables, allow_aggregate)?;
+                }
+            }
+            ExprIr::Record { fields } => {
+                for field in fields {
+                    self.validate_expr(&field.value, aliases, variables, allow_aggregate)?;
+                }
+            }
+            ExprIr::Unary { expr, .. } => {
+                self.validate_expr(expr, aliases, variables, allow_aggregate)?;
+            }
+            ExprIr::Binary { left, right, .. } => {
+                self.validate_expr(left, aliases, variables, allow_aggregate)?;
+                self.validate_expr(right, aliases, variables, allow_aggregate)?;
+            }
+            ExprIr::Aggregate { function, argument } => {
+                if !allow_aggregate {
+                    return Err(self.error("aggregate used outside an aggregate query stage"));
+                }
+                match function {
+                    AggregateIr::Count if argument.is_some() => {
+                        return Err(self.error("COUNT takes no argument"));
+                    }
+                    AggregateIr::Sum | AggregateIr::Min | AggregateIr::Max
+                        if argument.is_none() =>
+                    {
+                        return Err(self.error("SUM/MIN/MAX require an argument"));
+                    }
+                    AggregateIr::Count | AggregateIr::Sum | AggregateIr::Min | AggregateIr::Max => {
+                    }
+                }
+                if let Some(argument) = argument {
+                    if contains_aggregate(argument) {
+                        return Err(self.error("nested aggregates are not supported"));
+                    }
+                    self.validate_expr(argument, aliases, variables, false)?;
+                }
+            }
+            ExprIr::CollectionQuantifier {
+                variable,
+                collection,
+                predicate,
+                ..
+            } => {
+                self.validate_expr(collection, aliases, variables, allow_aggregate)?;
+                if variable == "event"
+                    || variable == "env"
+                    || aliases.contains(variable)
+                    || self.bindings.contains_key(variable)
+                    || !variables.insert(variable.clone())
+                {
+                    return Err(self.error(format!(
+                        "quantifier variable `{variable}` shadows an existing name"
+                    )));
+                }
+                self.validate_expr(predicate, aliases, variables, false)?;
+                variables.remove(variable);
+            }
         }
         Ok(())
     }
@@ -692,6 +862,12 @@ fn lower_post_aggregate_expr(
         ExprIr::Literal { value } => Ok(LogicalExpr::Literal {
             value: value.clone(),
         }),
+        ExprIr::Path {
+            root: PathRootIr::Alias(name),
+            ..
+        } => Err(format!(
+            "post-aggregate alias `{name}` must be represented by a GROUP BY slot"
+        )),
         ExprIr::Path { root, segments } => Ok(LogicalExpr::Path {
             root: root.clone(),
             segments: segments.clone(),
