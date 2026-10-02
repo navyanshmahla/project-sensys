@@ -29,6 +29,14 @@ pub enum TokenKind {
     Comma,
     Dot,
     Question,
+    LParen,
+    RParen,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Eq,
     Eof,
 }
 
@@ -72,7 +80,14 @@ impl<'a> Lexer<'a> {
                 ',' => tokens.push(self.single(TokenKind::Comma)),
                 '.' => tokens.push(self.single(TokenKind::Dot)),
                 '?' => tokens.push(self.single(TokenKind::Question)),
-                '=' => tokens.push(self.maybe_two('=', TokenKind::EqEq, "expected `==`")?),
+                '(' => tokens.push(self.single(TokenKind::LParen)),
+                ')' => tokens.push(self.single(TokenKind::RParen)),
+                '+' => tokens.push(self.single(TokenKind::Plus)),
+                '-' => tokens.push(self.single(TokenKind::Minus)),
+                '*' => tokens.push(self.single(TokenKind::Star)),
+                '/' => tokens.push(self.single(TokenKind::Slash)),
+                '%' => tokens.push(self.single(TokenKind::Percent)),
+                '=' => tokens.push(self.equal()),
                 '!' => tokens.push(self.maybe_two('=', TokenKind::NotEq, "expected `!=`")?),
                 '>' => tokens.push(self.greater()),
                 '<' => tokens.push(self.less()),
@@ -165,6 +180,20 @@ impl<'a> Lexer<'a> {
             TokenKind::GreaterEq
         } else {
             TokenKind::Greater
+        };
+        Token {
+            kind,
+            span: self.span_from(start, line, column),
+        }
+    }
+
+    fn equal(&mut self) -> Token {
+        let (start, _, line, column) = self.advance().unwrap();
+        let kind = if self.peek_char() == Some('=') {
+            self.advance();
+            TokenKind::EqEq
+        } else {
+            TokenKind::Eq
         };
         Token {
             kind,

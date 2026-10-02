@@ -1,4 +1,3 @@
-use crate::ir::CompiledMaelBundleIr;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -32,13 +31,13 @@ impl From<cbor2::ser::Error> for ArtifactError {
     }
 }
 
-pub fn to_debug_json(bundle: &CompiledMaelBundleIr) -> Result<Vec<u8>, ArtifactError> {
+pub fn to_debug_json<T: Serialize>(bundle: &T) -> Result<Vec<u8>, ArtifactError> {
     let mut bytes = serde_json::to_vec_pretty(bundle)?;
     bytes.push(b'\n');
     Ok(bytes)
 }
 
-pub fn to_canonical_cbor(bundle: &CompiledMaelBundleIr) -> Result<Vec<u8>, ArtifactError> {
+pub fn to_canonical_cbor<T: Serialize>(bundle: &T) -> Result<Vec<u8>, ArtifactError> {
     Ok(cbor2::ser::to_canonical_vec(bundle)?)
 }
 

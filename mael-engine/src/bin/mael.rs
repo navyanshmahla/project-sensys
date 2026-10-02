@@ -1,5 +1,5 @@
 use mael_engine::{
-    compile_mael_source, sha256_hex, to_canonical_cbor, to_debug_json, LoweringContext,
+    compile_mael_source_auto, sha256_hex, to_canonical_cbor, to_debug_json, LoweringContext,
 };
 use std::env;
 use std::fs;
@@ -88,7 +88,7 @@ fn compile(args: Vec<String>) -> Result<(), String> {
         environment_id,
     };
 
-    let compiled = compile_mael_source(&source, ctx).map_err(|err| err.to_string())?;
+    let compiled = compile_mael_source_auto(&source, ctx).map_err(|err| err.to_string())?;
     let artifact = match format {
         OutputFormat::Json => {
             to_debug_json(&compiled).map_err(|err| format!("failed to serialize JSON: {err}"))?

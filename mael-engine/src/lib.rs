@@ -1,8 +1,7 @@
 //! Mael Engine.
 //!
-//! This crate currently defines the V1 IR, developer-facing `.mael` syntax
-//! primitives, span-aware AST nodes, semantic validation, and AST-to-IR
-//! lowering plus runtime enforcement kernels.
+//! This crate defines the stable V1 compiler/runtime and the versioned V2
+//! relational frontend through validated PolicyIR lowering.
 
 pub mod artifact;
 pub mod ast;
@@ -12,9 +11,11 @@ pub mod ir;
 pub mod lexer;
 pub mod lower;
 pub mod parser;
+pub mod policy_ir;
 pub mod runtime;
 pub mod semantic;
 pub mod syntax;
+pub mod v2;
 pub mod value;
 
 pub use artifact::*;
@@ -25,7 +26,51 @@ pub use ir::*;
 pub use lexer::*;
 pub use lower::*;
 pub use parser::*;
+pub use policy_ir::{CompiledPolicyProgramIr, ExactNumberIr};
 pub use runtime::*;
 pub use semantic::*;
 pub use syntax::*;
+pub use v2::*;
 pub use value::*;
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CompiledMaelArtifact {
+    V1(CompiledMaelBundleIr),
+    V2(CompiledPolicyProgramIr),
+}
+
+#[derive(Debug)]
+pub enum VersionedCompileError {
+    Version(ParseError),
+    V1(CompileError),
+    V2(CompileErrorV2),
+}
+
+impl fmt::Display for VersionedCompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Version(e) => write!(f, "{e}"),
+            Self::V1(e) => write!(f, "{e}"),
+            Self::V2(e) => write!(f, "{e}"),
+        }
+    }
+}
+impl std::error::Error for VersionedCompileError {}
+
+pub fn compile_mael_source_auto(
+    source: &str,
+    ctx: LoweringContext,
+) -> Result<CompiledMaelArtifact, VersionedCompileError> {
+    match is_mael_v2_source(source).map_err(VersionedCompileError::Version)? {
+        true => compile_mael_v2_source(source, ctx)
+            .map(CompiledMaelArtifact::V2)
+            .map_err(VersionedCompileError::V2),
+        false => compile_mael_source(source, ctx)
+            .map(CompiledMaelArtifact::V1)
+            .map_err(VersionedCompileError::V1),
+    }
+}
