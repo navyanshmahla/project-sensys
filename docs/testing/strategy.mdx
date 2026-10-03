@@ -28,6 +28,23 @@ For a heavier property run:
 PROPTEST_CASES=5000 cargo test --test property
 ```
 
+## Physical Executor Tests
+
+The physical-plan executor has three in-crate layers under
+`src/physical_plan/`:
+
+- `model_tests.rs`: model-based state-machine test. Generated command
+  sequences (append, batch append, decide, replay) with out-of-order
+  timestamps run against the executor and the full-trace reference evaluator,
+  with and without `MAX_LATENESS`; proptest shrinks disagreements to the
+  shortest sequence.
+- `scaling_tests.rs`: the performance gate. Counted work per decision must be
+  identical at 10× the history for windowed policies. Deterministic, so it
+  runs in the default `cargo test`.
+- `report_tests.rs`: `#[ignore]`d release-mode wall-clock report, never a gate.
+
+See `docs/physical-benchmarks.mdx` for the methodology and results.
+
 ## Lean Model
 
 Run the formal model from `mael-formal`:
