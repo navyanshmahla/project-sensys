@@ -141,6 +141,7 @@ pub(crate) fn build_with_mode(
     plan.append = append_routes(&plan.states);
     plan.dataflow = super::dataflow::build(&plan, mode)?;
     super::dataflow::select_source_retention(&mut plan);
+    select_window_retention(&mut plan);
     super::validate::validate_structure(source, &plan)?;
     let diagnostics = plan
         .dataflow
@@ -298,10 +299,18 @@ fn specialize(
             if !e::aggregate_supported(program, policy, b.scan, group_keys, aggregates) {
                 return None;
             }
-            let layout = StateLayout::Aggregates {
-                partition: b.keys,
-                groups: group_keys.clone(),
-                accumulators: aggregates.clone(),
+            let layout = match b.window {
+                None => StateLayout::Aggregates {
+                    partition: b.keys,
+                    groups: group_keys.clone(),
+                    accumulators: aggregates.clone(),
+                },
+                Some(scope) => StateLayout::WindowedAggregates {
+                    partition: b.keys,
+                    groups: group_keys.clone(),
+                    accumulators: aggregates.clone(),
+                    scope,
+                },
             };
             let state = add_state(policy, pi, b.scan, layout, b.filters, states);
             Some((
@@ -338,7 +347,7 @@ fn latest(
     states: &mut Vec<StateDeclaration>,
 ) -> Option<(Algorithm, Vec<PlanNodeId>)> {
     let b = e::summary_input(program, policy, facts, input)?;
-    if !e::latest_order(policy, b.scan, keys) {
+    if b.window.is_some() || !e::latest_order(policy, b.scan, keys) {
         return None;
     }
     let state = add_state(
@@ -378,7 +387,9 @@ fn add_state(
     let id = StateId(states.len() as u32);
     let retention = if matches!(
         layout,
-        StateLayout::Aggregates { .. } | StateLayout::LatestRows { .. }
+        StateLayout::Aggregates { .. }
+            | StateLayout::WindowedAggregates { .. }
+            | StateLayout::LatestRows { .. }
     ) {
         Retention::SummaryPerKey
     } else {
@@ -428,6 +439,52 @@ fn compact_states(plan: &mut PhysicalProgramPlan) {
     }
 }
 
+/// A reader's single conservative bound: any one of its scopes suffices,
+/// since a row outside one scope is outside their intersection.
+fn reader_bound(algorithm: &Algorithm) -> Option<(Option<u64>, Option<u128>)> {
+    let scopes: &[LogicalTemporalScope] = match algorithm {
+        Algorithm::HashLookup { scopes, .. } => scopes,
+        Algorithm::TemporalRange { scope, .. } => std::slice::from_ref(scope),
+        Algorithm::IndexedJoin { right_scopes, .. } => right_scopes,
+        _ => return None,
+    };
+    scopes.iter().find_map(|scope| match scope {
+        LogicalTemporalScope::WithinSteps { steps } => Some((Some(*steps), None)),
+        LogicalTemporalScope::WithinDuration { nanoseconds } => {
+            nanoseconds.parse::<u128>().ok().map(|ns| (None, Some(ns)))
+        }
+        LogicalTemporalScope::Before { .. } => None,
+    })
+}
+
+/// Row stores whose every reader is window-bounded expire rows beyond the
+/// widest bound of each kind. Summaries and transient inputs are untouched.
+pub(super) fn select_window_retention(plan: &mut PhysicalProgramPlan) {
+    for state in &mut plan.states {
+        if state.retention != Retention::AllRows {
+            continue;
+        }
+        let readers = plan.policies[state.policy_index]
+            .nodes
+            .iter()
+            .filter(|n| n.algorithm.state() == Some(state.id));
+        let (mut steps, mut nanoseconds) = (None::<u64>, None::<u128>);
+        let mut bounded = false;
+        for reader in readers {
+            let Some((s, ns)) = reader_bound(&reader.algorithm) else {
+                bounded = false;
+                break;
+            };
+            bounded = true;
+            steps = steps.into_iter().chain(s).max();
+            nanoseconds = nanoseconds.into_iter().chain(ns).max();
+        }
+        if bounded {
+            state.retention = Retention::Window { steps, nanoseconds };
+        }
+    }
+}
+
 pub(super) fn append_routes(states: &[StateDeclaration]) -> Vec<AppendRoute> {
     let mut routes = Vec::<AppendRoute>::new();
     for state in states {
@@ -437,6 +494,7 @@ pub(super) fn append_routes(states: &[StateDeclaration]) -> Vec<AppendRoute> {
             StateLayout::OrderedRows { .. } => AppendAction::InsertOrderedRow,
             StateLayout::LatestRows { .. } => AppendAction::ReplaceLatestRow,
             StateLayout::Aggregates { .. } => AppendAction::AccumulateCountSumMinMax,
+            StateLayout::WindowedAggregates { .. } => AppendAction::AccumulateWindowed,
         };
         let update = AppendUpdate {
             state: state.id,

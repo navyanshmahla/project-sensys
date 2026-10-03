@@ -120,9 +120,13 @@ pub(super) fn validate_structure(
         }
         let summary = matches!(
             state.layout,
-            StateLayout::Aggregates { .. } | StateLayout::LatestRows { .. }
+            StateLayout::Aggregates { .. }
+                | StateLayout::WindowedAggregates { .. }
+                | StateLayout::LatestRows { .. }
         );
-        if (state.retention == Retention::SummaryPerKey) != summary {
+        if (state.retention == Retention::SummaryPerKey) != summary
+            || (matches!(state.retention, Retention::Window { .. }) && summary)
+        {
             return Err(fail("invalid retention contract"));
         }
     }

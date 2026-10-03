@@ -199,6 +199,17 @@ pub(crate) enum StateLayout {
         groups: Vec<LogicalGroupKey>,
         accumulators: Vec<LogicalAggregate>,
     },
+    /// Like `Aggregates`, over one sliding window relative to the decision
+    /// (`WITHIN n STEPS` or `WITHIN duration`). Each partition/group keeps the
+    /// in-window rows' (step, time, arguments) so expiry retracts exactly; the
+    /// read expires rows against the decision context first. Sound under the
+    /// admission contract (steps strictly increase, time never decreases).
+    WindowedAggregates {
+        partition: Vec<TypedField>,
+        groups: Vec<LogicalGroupKey>,
+        accumulators: Vec<LogicalAggregate>,
+        scope: LogicalTemporalScope,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -206,8 +217,18 @@ pub(crate) enum StateLayout {
 pub(crate) enum Retention {
     /// Only emit the admitted batch; all consumers maintain sufficient state.
     TransientInput,
-    /// No destructive time expiration. Timestamp-indexed windows retain rows.
+    /// No destructive time expiration: some consumer reads unbounded history.
     AllRows,
+    /// Every consumer reads a bounded window, so rows beyond every bound are
+    /// expired at append time. Bounds are the widest among the consumers:
+    /// a row is kept while `step >= tip + 1 - steps` or
+    /// `time >= tip_time - nanoseconds` (whichever bounds are present). Sound
+    /// because admitted steps strictly increase and timestamps never decrease,
+    /// so no later decision can reach an expired row.
+    Window {
+        steps: Option<u64>,
+        nanoseconds: Option<u128>,
+    },
     /// Keep the sufficient summary; do not retain raw events in this state.
     SummaryPerKey,
 }
@@ -234,4 +255,6 @@ pub(crate) enum AppendAction {
     InsertOrderedRow,
     ReplaceLatestRow,
     AccumulateCountSumMinMax,
+    /// Accumulate, then expire rows beyond the window relative to this event.
+    AccumulateWindowed,
 }

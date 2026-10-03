@@ -223,10 +223,14 @@ pub(super) struct SummaryInput {
     pub filters: Vec<LogicalExpr>,
     pub keys: Vec<TypedField>,
     pub probes: Vec<LogicalExpr>,
+    /// At most one bounded window (`WITHIN`); `BEFORE event.step` is implied
+    /// for every admitted row and adds no bound.
+    pub window: Option<LogicalTemporalScope>,
 }
 
-/// Summaries are valid for the latest admitted prefix only. Bounded windows,
-/// residual inequalities against decision values and binding inputs fall back.
+/// Summaries describe the latest admitted prefix, optionally restricted to one
+/// sliding window. Residual inequalities against decision values and binding
+/// inputs fall back.
 pub(super) fn summary_input(
     program: &LogicalProgramPlan,
     policy: &LogicalPolicyPlan,
@@ -234,14 +238,24 @@ pub(super) fn summary_input(
     input: PlanNodeId,
 ) -> Option<SummaryInput> {
     let b = branch(policy, input)?;
-    if !b.scopes.iter().all(|scope| matches!(scope, LogicalTemporalScope::Before { anchor: LogicalExpr::Path { root: PathRootIr::Event, segments } } if segments.as_slice() == ["step"])) {
-        return None;
+    let mut window = None;
+    for scope in &b.scopes {
+        match scope {
+            LogicalTemporalScope::Before { anchor: LogicalExpr::Path { root: PathRootIr::Event, segments } } if segments.as_slice() == ["step"] => {}
+            LogicalTemporalScope::WithinSteps { .. } | LogicalTemporalScope::WithinDuration { .. }
+                if window.is_none() =>
+            {
+                window = Some(scope.clone());
+            }
+            _ => return None,
+        }
     }
     let mut result = SummaryInput {
         scan: b.scan,
         filters: vec![],
         keys: vec![],
         probes: vec![],
+        window,
     };
     for id in b.filters {
         let node = &facts.nodes[id.0 as usize];

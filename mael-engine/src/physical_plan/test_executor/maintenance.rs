@@ -5,37 +5,41 @@ impl Executor {
         &mut self,
         pi: usize,
         node: &FlowNode,
-        inputs: &[Rows],
+        inputs: &[&Rows],
     ) -> Result<Rows> {
-        let op =
-            self.plan.incremental.policies[pi].program.source.nodes[node.incremental.0].clone();
-        self.metrics.updates += inputs.iter().map(|r| r.iter().count()).sum::<usize>();
+        let plan = self.plan.clone();
+        let op = &plan.incremental.policies[pi].program.source.nodes[node.incremental.0];
+        self.metrics.updates += inputs.iter().map(|r| r.len()).sum::<usize>();
         let delta = match &node.algorithm {
             FlowAlgorithm::DeltaFilter | FlowAlgorithm::DeltaProject => {
-                self.recompute(pi, &op, inputs)?
+                self.recompute(pi, op, inputs)?
             }
             FlowAlgorithm::DeltaJoin { keys } => {
-                let a::Operator::Join { predicate, .. } = &op else {
+                let a::Operator::Join { predicate, .. } = op else {
                     unreachable!()
                 };
                 let left_keys = keys.iter().map(|(l, _)| l.clone()).collect::<Vec<_>>();
                 let right_keys = keys.iter().map(|(_, r)| r.clone()).collect::<Vec<_>>();
-                let dl = buckets(&inputs[0], &left_keys)?;
-                let dr = buckets(&inputs[1], &right_keys)?;
-                let old = self.maintained[pi][node.id.0].clone();
-                let mut changes = self.join_buckets(pi, predicate, &dl, &old.right)?;
-                changes = changes.add(&self.join_buckets(pi, predicate, &old.left, &dr)?);
-                changes = changes.add(&self.join_buckets(pi, predicate, &dl, &dr)?);
-                // Only after all three terms have read old snapshots do indexes advance.
-                let state = &mut self.maintained[pi][node.id.0];
-                apply_buckets(&mut state.left, dl)?;
-                apply_buckets(&mut state.right, dr)?;
+                let dl = buckets(inputs[0], &left_keys)?;
+                let dr = buckets(inputs[1], &right_keys)?;
+                // The three terms read the old indexes by reference; the state is
+                // taken out of `self` so predicate evaluation may borrow `self`.
+                let mut state = std::mem::take(&mut self.maintained[pi][node.id.0]);
+                let mut changes = Rows::default();
+                let joined = self
+                    .join_buckets(pi, predicate, &dl, &state.right, &mut changes)
+                    .and_then(|()| self.join_buckets(pi, predicate, &state.left, &dr, &mut changes))
+                    .and_then(|()| self.join_buckets(pi, predicate, &dl, &dr, &mut changes))
+                    .and_then(|()| apply_buckets(&mut state.left, dl))
+                    .and_then(|()| apply_buckets(&mut state.right, dr));
+                self.maintained[pi][node.id.0] = state;
+                joined?;
                 changes
             }
             FlowAlgorithm::KeyedAggregate => {
                 let a::Operator::Aggregate {
                     keys, reductions, ..
-                } = &op
+                } = op
                 else {
                     unreachable!()
                 };
@@ -79,42 +83,45 @@ impl Executor {
                 if !global {
                     state.groups.retain(|_, a| !a.count.is_zero());
                 }
-                let new = bag(touched
+                let mut delta = bag(touched
                     .into_iter()
                     .filter_map(|key| state.groups.get(&key).map(|a| a.row(key.clone(), &kinds))));
-                new.difference(&old)
+                delta.add_assign(&old.negate());
+                delta
             }
             FlowAlgorithm::CountedDistinct => {
                 let state = &mut self.maintained[pi][node.id.0];
-                let changes = inputs[0].iter().fold(
-                    BTreeMap::<Vec<Value>, Rows>::new(),
-                    |mut out, (r, w)| {
-                        let bucket = out.entry(r.values.clone()).or_default();
-                        *bucket = bucket.add(&Rows::from_changes([(r.clone(), w.clone())]));
-                        out
-                    },
-                );
-                let mut old = Vec::new();
-                let mut new = Vec::new();
-                for (key, delta) in changes {
+                let mut changes = BTreeMap::<Vec<Value>, Rows>::new();
+                for (r, w) in inputs[0].iter() {
+                    changes
+                        .entry(r.values.clone())
+                        .or_default()
+                        .insert_weight(r.clone(), w.clone());
+                }
+                let mut delta = Rows::default();
+                for (key, change) in changes {
                     let bucket = state.representatives.entry(key.clone()).or_default();
-                    if let Some((r, _)) = bucket.iter().next() {
-                        old.push(r.clone());
-                    }
-                    *bucket = bucket.applied(&delta).map_err(error)?;
-                    if let Some((r, _)) = bucket.iter().next() {
-                        new.push(r.clone());
-                    }
-                    if bucket.iter().next().is_none() {
+                    let before = bucket.iter().next().map(|(r, _)| r.clone());
+                    bucket.apply_in_place(&change).map_err(error)?;
+                    let after = bucket.iter().next().map(|(r, _)| r.clone());
+                    if bucket.is_empty() {
                         state.representatives.remove(&key);
                     }
+                    if before != after {
+                        if let Some(r) = before {
+                            delta.insert_weight(r, BigInt::from(-1));
+                        }
+                        if let Some(r) = after {
+                            delta.insert_weight(r, BigInt::from(1));
+                        }
+                    }
                 }
-                bag(new).difference(&bag(old))
+                delta
             }
             FlowAlgorithm::OrderedSelection => {
-                let mut changes = Vec::new();
+                let mut changes = Rows::default();
                 for (r, w) in inputs[0].iter() {
-                    let row = match &op {
+                    let row = match op {
                         a::Operator::Sort {
                             keys, descending, ..
                         }
@@ -123,32 +130,32 @@ impl Executor {
                         } => self.decorate(pi, keys, descending, r)?,
                         _ => r.clone(),
                     };
-                    changes.push((row, w.clone()));
+                    changes.insert_weight(row, w.clone());
                 }
                 let state = &mut self.maintained[pi][node.id.0];
-                let previous = match op {
+                let count = match op {
                     a::Operator::TopK { count, .. } | a::Operator::Limit { count, .. } => {
-                        prefix(&state.ordered, count)
+                        Some(*count)
                     }
-                    _ => state.ordered.clone(),
+                    _ => None,
                 };
-                state.ordered = state
-                    .ordered
-                    .applied(&Rows::from_changes(changes))
-                    .map_err(error)?;
-                let output = match op {
-                    a::Operator::TopK { count, .. } | a::Operator::Limit { count, .. } => {
-                        prefix(&state.ordered, count)
-                    }
-                    _ => state.ordered.clone(),
+                let previous = match count {
+                    Some(count) => prefix(&state.ordered, count),
+                    None => state.ordered.clone(),
                 };
-                output.difference(&previous)
+                state.ordered.apply_in_place(&changes).map_err(error)?;
+                let mut delta = match count {
+                    Some(count) => prefix(&state.ordered, count),
+                    None => state.ordered.clone(),
+                };
+                delta.add_assign(&previous.negate());
+                delta
             }
             _ => return Err(error("unexpected append instruction")),
         };
         let state = &mut self.maintained[pi][node.id.0];
         if node.retain_output {
-            state.output = state.output.applied(&delta).map_err(error)?;
+            state.output.apply_in_place(&delta).map_err(error)?;
         }
         Ok(delta)
     }
@@ -159,14 +166,14 @@ impl Executor {
         f: &a::Function,
         left: &HashMap<Vec<Value>, Rows>,
         right: &HashMap<Vec<Value>, Rows>,
-    ) -> Result<Rows> {
-        let mut out = Rows::default();
+        out: &mut Rows,
+    ) -> Result<()> {
         for (key, rows) in left {
             if let Some(matches) = right.get(key) {
-                out = out.add(&self.join_product(pi, f, rows, matches)?);
+                self.join_into(pi, f, rows, matches, out)?;
             }
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -177,8 +184,10 @@ fn buckets(rows: &Rows, keys: &[ColumnKey]) -> Result<HashMap<Vec<Value>, Rows>>
             .iter()
             .map(|k| r.values[k.column].clone().path(&k.path))
             .collect::<Result<Vec<_>>>()?;
-        let bucket = result.entry(key).or_default();
-        *bucket = bucket.add(&Rows::from_changes([(r.clone(), w.clone())]));
+        result
+            .entry(key)
+            .or_default()
+            .insert_weight(r.clone(), w.clone());
     }
     Ok(result)
 }
@@ -188,8 +197,8 @@ fn apply_buckets(
 ) -> Result<()> {
     for (key, changes) in delta {
         let rows = state.entry(key.clone()).or_default();
-        *rows = rows.applied(&changes).map_err(error)?;
-        if rows.iter().next().is_none() {
+        rows.apply_in_place(&changes).map_err(error)?;
+        if rows.is_empty() {
             state.remove(&key);
         }
     }

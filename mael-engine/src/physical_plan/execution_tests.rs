@@ -51,7 +51,7 @@ fn compile(body: &str, optimize_first: bool) -> (CompiledPolicyProgramIr, Physic
     (ir, physical)
 }
 
-fn event(
+pub(super) fn event(
     step: u64,
     tool: &str,
     amount: i64,
@@ -110,7 +110,7 @@ fn input(history: &[Event], customer: &str, jump: u64) -> Input {
     }
 }
 
-fn check(exec: &mut Executor, ir: &CompiledPolicyProgramIr, inp: &Input) {
+pub(super) fn check(exec: &mut Executor, ir: &CompiledPolicyProgramIr, inp: &Input) {
     exec.set_context(inp);
     let expected = evaluate_ir(ir, inp);
     assert_eq!(

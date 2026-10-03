@@ -143,13 +143,19 @@ fn composite_keys_and_environment_probes_stay_at_decision_time() {
 }
 
 #[test]
-fn timestamps_are_indexed_without_expiration_or_monotonic_time_assumptions() {
+fn timestamps_are_indexed_and_bounded_windows_expire_rows() {
     let plan = checked("LET rows = SELECT ALL r.args.amount FROM observe.COMPLETED AS r WITHIN 15m REQUIRE rows EXISTS");
     let state = &plan.states[0];
     assert!(
         matches!(&state.layout, StateLayout::OrderedRows { key } if key.ty == crate::policy_ir::TypeIr::Timestamp)
     );
-    assert_eq!(state.retention, Retention::AllRows);
+    assert_eq!(
+        state.retention,
+        Retention::Window {
+            steps: None,
+            nanoseconds: Some(900_000_000_000)
+        }
+    );
     assert!(algorithms(&plan).any(|a| matches!(a, Algorithm::TemporalRange { scope: LogicalTemporalScope::WithinDuration { nanoseconds }, .. } if nanoseconds == "900000000000")));
     assert_eq!(
         plan.append[0].updates[0].action,
@@ -197,7 +203,13 @@ fn plans_parameterized_lookup_with_residual_and_no_raw_scan_copy() {
         plan.states[0].layout,
         StateLayout::HashRows { .. }
     ));
-    assert_eq!(plan.states[0].retention, Retention::AllRows);
+    assert_eq!(
+        plan.states[0].retention,
+        Retention::Window {
+            steps: Some(3),
+            nanoseconds: None
+        }
+    );
     assert_eq!(
         plan.append[0].updates[0].action,
         AppendAction::InsertHashRow
@@ -239,8 +251,25 @@ fn prefix_aggregates_emit_only_accumulators_and_append_rules() {
 
 #[test]
 fn window_and_dynamic_aggregate_inputs_do_not_become_incorrect_totals() {
+    for (suffix, steps) in [("WITHIN 24h", None), ("WITHIN 3 STEPS", Some(3))] {
+        let plan = checked(&format!("LET total = SELECT SUM(r.args.amount) FROM observe.COMPLETED AS r WHERE r.args.customer == event.args.customer {suffix} REQUIRE total < env.limit"));
+        assert!(algorithms(&plan).any(|a| matches!(a, Algorithm::MaintainedAggregate { .. })));
+        assert!(matches!(
+            &plan.states[0].layout,
+            StateLayout::WindowedAggregates { scope, partition, .. }
+                if partition.len() == 1 && match scope {
+                    LogicalTemporalScope::WithinSteps { steps: s } => Some(*s) == steps,
+                    LogicalTemporalScope::WithinDuration { .. } => steps.is_none(),
+                    LogicalTemporalScope::Before { .. } => false,
+                }
+        ));
+        assert_eq!(plan.states[0].retention, Retention::SummaryPerKey);
+        assert_eq!(
+            plan.append[0].updates[0].action,
+            AppendAction::AccumulateWindowed
+        );
+    }
     for suffix in [
-        "WITHIN 24h",
         "WHERE r.args.amount > event.args.amount",
         "WHERE r.args.amount < env.limit",
     ] {

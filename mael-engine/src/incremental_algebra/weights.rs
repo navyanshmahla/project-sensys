@@ -40,6 +40,51 @@ impl<T: Ord + Clone> ZSet<T> {
         )
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// In-place `+= weight` for one row; a zero total removes the row.
+    pub fn insert_weight(&mut self, row: T, weight: BigInt) {
+        if weight.is_zero() {
+            return;
+        }
+        match self.0.entry(row) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(weight);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                *slot.get_mut() += weight;
+                if slot.get().is_zero() {
+                    slot.remove();
+                }
+            }
+        }
+    }
+
+    /// In-place `self += other`, O(|other| log |self|).
+    pub fn add_assign(&mut self, other: &Self) {
+        for (row, weight) in other.iter() {
+            self.insert_weight(row.clone(), weight.clone());
+        }
+    }
+
+    /// In-place atomic application: on an invalid retraction nothing changes.
+    /// `self` must already be a nonnegative snapshot.
+    pub fn apply_in_place(&mut self, delta: &Self) -> Result<(), &'static str> {
+        for (row, weight) in delta.iter() {
+            if weight.is_negative() && self.weight(row) < -weight {
+                return Err("retraction exceeds existing multiplicity");
+            }
+        }
+        self.add_assign(delta);
+        Ok(())
+    }
+
     pub fn negate(&self) -> Self {
         Self::from_changes(self.iter().map(|(r, w)| (r.clone(), -w)))
     }
