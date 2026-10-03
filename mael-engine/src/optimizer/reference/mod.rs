@@ -14,7 +14,7 @@
 
 mod ir;
 mod plan;
-mod value;
+pub(crate) mod value;
 
 pub(crate) use ir::{evaluate_ir, evaluate_ir_binding};
 pub(crate) use plan::{evaluate_plan, evaluate_plan_binding, evaluate_plan_with_metrics};

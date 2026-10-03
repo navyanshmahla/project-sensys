@@ -7,6 +7,10 @@ pub mod artifact;
 pub mod ast;
 pub mod diagnostic;
 pub mod error;
+#[allow(dead_code)]
+pub(crate) mod incremental_algebra;
+#[allow(dead_code)]
+pub(crate) mod incremental_plan;
 pub mod ir;
 pub mod lexer;
 #[allow(dead_code)]
@@ -15,6 +19,8 @@ pub mod lower;
 #[allow(dead_code)]
 pub(crate) mod optimizer;
 pub mod parser;
+#[allow(dead_code)]
+pub(crate) mod physical_plan;
 pub mod policy_ir;
 pub mod runtime;
 pub mod semantic;
@@ -26,10 +32,12 @@ pub use artifact::*;
 pub use ast::*;
 pub use diagnostic::*;
 pub use error::MaelTypeError;
+pub use incremental_plan::debug::compile_incremental_plan_debug_json;
 pub use ir::*;
 pub use lexer::*;
 pub use lower::*;
 pub use parser::*;
+pub use physical_plan::debug::compile_physical_plan_debug_json;
 pub use policy_ir::{CompiledPolicyProgramIr, ExactNumberIr};
 pub use runtime::*;
 pub use semantic::*;

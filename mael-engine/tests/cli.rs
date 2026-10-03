@@ -101,8 +101,151 @@ fn semantic_error_exits_nonzero() {
     assert!(stderr(&output).contains("unknown field `elgible`"));
 }
 
+#[test]
+fn plan_emits_deterministic_optimized_physical_report_to_stdout_and_file() {
+    let source_path = unique_temp_path("physical.mael");
+    let output_path = unique_temp_path("physical.json");
+    fs::write(
+        &source_path,
+        r#"MAEL 2
+TOOL pay { ARGS { customer: string amount: number } RESULT {} }
+ENV { limit: number }
+POLICY p {
+  WHEN pay.PROPOSED
+  LET total = SELECT SUM(r.args.amount) FROM pay.COMPLETED AS r
+    WHERE r.args.customer == event.args.customer BEFORE event.step
+  REQUIRE total + event.args.amount <= env.limit
+  ON PASS ALLOW ON FAIL BLOCK ON MISSING BLOCK ON ERROR BLOCK
+}"#,
+    )
+    .unwrap();
+    let printed = Command::new(env!("CARGO_BIN_EXE_mael"))
+        .arg("plan")
+        .arg(&source_path)
+        .output()
+        .unwrap();
+    assert!(printed.status.success(), "{}", stderr(&printed));
+    let report: serde_json::Value = serde_json::from_slice(&printed.stdout).unwrap();
+    assert_eq!(report["format"], "mael.physical-plan.debug.v2");
+    assert!(report["physical"]["plan"]["incremental"].is_object());
+    assert!(!report["physical"]["plan"]["dataflow"][0]["nodes"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(report["optimizer"]["termination"], "converged");
+    let plan = &report["physical"]["plan"];
+    assert_eq!(plan["states"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["states"][0]["layout"]["kind"], "aggregates");
+    assert_eq!(plan["states"][0]["retention"], "summary_per_key");
+    assert_eq!(
+        plan["append"][0]["updates"][0]["action"],
+        "accumulate_count_sum_min_max"
+    );
+    assert!(plan["dataflow"][0]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|node| node["algorithm"]["implementation"]["kind"] == "maintained_aggregate"));
+    let saved = Command::new(env!("CARGO_BIN_EXE_mael"))
+        .arg("plan")
+        .arg(&source_path)
+        .arg("--out")
+        .arg(&output_path)
+        .output()
+        .unwrap();
+    assert!(saved.status.success(), "{}", stderr(&saved));
+    assert!(saved.stdout.is_empty());
+    assert_eq!(fs::read_to_string(output_path).unwrap(), stdout(&printed));
+}
+
+#[test]
+fn plan_rejects_v1_and_invalid_v2_without_creating_output() {
+    for (source, message) in [
+        (
+            refund_source().to_string(),
+            "physical planning requires MAEL 2",
+        ),
+        (
+            "MAEL 2 POLICY p { WHEN missing.PROPOSED REQUIRE TRUE ON PASS ALLOW ON FAIL BLOCK }"
+                .into(),
+            "missing",
+        ),
+    ] {
+        let source_path = unique_temp_path("bad_plan.mael");
+        let output_path = unique_temp_path("bad_plan.json");
+        fs::write(&source_path, source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_mael"))
+            .arg("plan")
+            .arg(&source_path)
+            .arg("--out")
+            .arg(&output_path)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains(message), "{}", stderr(&output));
+        assert!(output.stdout.is_empty());
+        assert!(!output_path.exists());
+    }
+}
+
 fn stdout(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn incremental_plan_stage_emits_deterministic_report_without_changing_default() {
+    let source = unique_temp_path("incremental.mael");
+    let dest = unique_temp_path("incremental.json");
+    fs::write(&source, "MAEL 2 TOOL pay { ARGS { amount: number } } POLICY p { WHEN pay.PROPOSED LET n = SELECT COUNT() FROM pay.COMPLETED AS r BEFORE event.step REQUIRE n < 3 ON PASS ALLOW ON FAIL BLOCK }").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_mael"))
+            .arg("plan")
+            .arg(&source)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let first = run(&["--stage", "incremental"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let report: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(report["format"], "mael.incremental-plan.debug.v1");
+    assert!(!report["incremental"]["policies"][0]["functions"]
+        .as_object()
+        .unwrap()
+        .is_empty());
+    assert_eq!(first.stdout, run(&["--stage", "incremental"]).stdout);
+    let saved = run(&["--stage", "incremental", "--out", dest.to_str().unwrap()]);
+    assert!(saved.status.success());
+    assert!(saved.stdout.is_empty());
+    assert_eq!(fs::read_to_string(&dest).unwrap(), stdout(&first));
+    let default: serde_json::Value = serde_json::from_slice(&run(&[]).stdout).unwrap();
+    assert_eq!(default["format"], "mael.physical-plan.debug.v2");
+    assert_eq!(run(&[]).stdout, run(&["--stage", "physical"]).stdout);
+    for args in [vec!["--stage"], vec!["--stage", "unknown"]] {
+        assert!(!run(&args).status.success());
+    }
+}
+
+#[test]
+fn incremental_stage_rejects_invalid_source_without_writing_output() {
+    for text in [
+        refund_source().to_string(),
+        "MAEL 2 POLICY p { WHEN missing.PROPOSED REQUIRE TRUE ON PASS ALLOW ON FAIL BLOCK }".into(),
+    ] {
+        let source = unique_temp_path("invalid_incremental.mael");
+        let dest = unique_temp_path("invalid_incremental.json");
+        fs::write(&source, text).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_mael"))
+            .arg("plan")
+            .arg(source)
+            .args(["--stage", "incremental", "--out"])
+            .arg(&dest)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(!dest.exists());
+    }
 }
 
 fn stderr(output: &std::process::Output) -> String {

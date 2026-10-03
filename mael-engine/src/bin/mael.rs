@@ -1,5 +1,7 @@
 use mael_engine::{
-    compile_mael_source_auto, sha256_hex, to_canonical_cbor, to_debug_json, LoweringContext,
+    compile_incremental_plan_debug_json, compile_mael_source_auto,
+    compile_physical_plan_debug_json, sha256_hex, to_canonical_cbor, to_debug_json,
+    LoweringContext,
 };
 use std::env;
 use std::fs;
@@ -21,6 +23,7 @@ fn run() -> Result<(), String> {
 
     match command.as_str() {
         "compile" => compile(args.collect()),
+        "plan" => plan(args.collect()),
         "hash" => hash(args.collect()),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
@@ -117,6 +120,63 @@ fn compile(args: Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
+fn plan(args: Vec<String>) -> Result<(), String> {
+    let mut input = None;
+    let mut output = None;
+    let mut stage = "physical".to_string();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--stage" => {
+                index += 1;
+                stage = value_arg(&args, index, "--stage")?;
+                if !matches!(stage.as_str(), "physical" | "incremental") {
+                    return Err(format!(
+                        "unknown plan stage `{stage}`; expected `physical` or `incremental`"
+                    ));
+                }
+            }
+            "--out" | "-o" => {
+                index += 1;
+                output = Some(PathBuf::from(value_arg(&args, index, "--out")?));
+            }
+            value if value.starts_with('-') => {
+                return Err(format!("unknown option `{value}`\n\n{}", usage()));
+            }
+            value => {
+                if input.is_some() {
+                    return Err(format!("unexpected argument `{value}`\n\n{}", usage()));
+                }
+                input = Some(PathBuf::from(value));
+            }
+        }
+        index += 1;
+    }
+    let input = input.ok_or_else(usage)?;
+    let source = fs::read_to_string(&input)
+        .map_err(|err| format!("failed to read `{}`: {err}", input.display()))?;
+    let compile = if stage == "incremental" {
+        compile_incremental_plan_debug_json
+    } else {
+        compile_physical_plan_debug_json
+    };
+    let report = compile(
+        &source,
+        LoweringContext {
+            policy_bundle_id: infer_bundle_id(&input),
+            version: "0.1.0".into(),
+            environment_id: "default".into(),
+        },
+    )?;
+    if let Some(output) = output {
+        fs::write(&output, report)
+            .map_err(|err| format!("failed to write `{}`: {err}", output.display()))?;
+    } else {
+        println!("{}", String::from_utf8_lossy(&report));
+    }
+    Ok(())
+}
+
 fn hash(args: Vec<String>) -> Result<(), String> {
     if args.len() != 1 {
         return Err(usage());
@@ -164,6 +224,7 @@ fn usage() -> String {
     r#"Usage:
   mael compile <path.mael> [--format json|cbor] [--out compiled.json|compiled.maelc] [--bundle-id id] [--version version] [--environment-id id] [--print-hash]
   mael hash <artifact>
+  mael plan <path.mael> [--stage physical|incremental] [--out plan.json]
 
 Defaults:
   --format          json
@@ -173,6 +234,7 @@ Defaults:
 
 Notes:
   cbor output is canonical CBOR and requires --out.
+  plan compiles MAEL 2 into an unstable physical-plan debug report; it does not execute events.
 "#
     .trim()
     .to_string()

@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 /// Canonical arbitrary-precision rational. No float conversion is provided.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Exact {
     numerator: BigInt,
     denominator: BigInt,
@@ -92,7 +92,7 @@ impl PartialOrd for Exact {
 
 /// Missing is an absent optional value, not an evaluation fault. Requiring it
 /// as an operand raises Fault::Missing; EXISTS may inspect it safely.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Value {
     Missing,
     Null,
@@ -118,7 +118,7 @@ impl Value {
         Self::Record(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
     }
 
-    pub(super) fn required(&self) -> EvalResult<&Self> {
+    pub(crate) fn required(&self) -> EvalResult<&Self> {
         if *self == Self::Missing {
             Err(Fault::Missing)
         } else {
@@ -126,14 +126,14 @@ impl Value {
         }
     }
 
-    pub(super) fn boolean(&self) -> EvalResult<bool> {
+    pub(crate) fn boolean(&self) -> EvalResult<bool> {
         match self.required()? {
             Self::Boolean(value) => Ok(*value),
             _ => Err(error("expected boolean")),
         }
     }
 
-    pub(super) fn array(self) -> EvalResult<Vec<Self>> {
+    pub(crate) fn array(self) -> EvalResult<Vec<Self>> {
         self.required()?;
         match self {
             Self::Array(values) => Ok(values),
@@ -141,7 +141,7 @@ impl Value {
         }
     }
 
-    pub(super) fn path(mut self, segments: &[String]) -> EvalResult<Self> {
+    pub(crate) fn path(mut self, segments: &[String]) -> EvalResult<Self> {
         for segment in segments {
             self = match self {
                 Self::Record(mut fields) => fields.remove(segment).unwrap_or(Self::Missing),
@@ -157,7 +157,7 @@ pub(super) fn integer(value: &str) -> EvalResult<BigInt> {
     value.parse().map_err(|_| error("invalid integer"))
 }
 
-pub(super) fn literal(value: &LiteralIr) -> EvalResult<Value> {
+pub(crate) fn literal(value: &LiteralIr) -> EvalResult<Value> {
     Ok(match value {
         LiteralIr::String(s) => Value::String(s.clone()),
         LiteralIr::Number(n) => Value::Number(Exact::parse(&n.numerator, &n.denominator)?),
@@ -167,7 +167,7 @@ pub(super) fn literal(value: &LiteralIr) -> EvalResult<Value> {
     })
 }
 
-pub(super) fn unary(op: UnaryOpIr, value: Value) -> EvalResult<Value> {
+pub(crate) fn unary(op: UnaryOpIr, value: Value) -> EvalResult<Value> {
     use UnaryOpIr::*;
     if matches!(op, Exists | NotExists) {
         let exists = match &value {
@@ -186,7 +186,7 @@ pub(super) fn unary(op: UnaryOpIr, value: Value) -> EvalResult<Value> {
     }
 }
 
-pub(super) fn binary(op: BinaryOpIr, left: Value, right: Value) -> EvalResult<Value> {
+pub(crate) fn binary(op: BinaryOpIr, left: Value, right: Value) -> EvalResult<Value> {
     use BinaryOpIr::*;
     use Value::*;
     left.required()?;
@@ -234,7 +234,7 @@ pub(super) fn binary(op: BinaryOpIr, left: Value, right: Value) -> EvalResult<Va
     }
 }
 
-pub(super) fn aggregate(
+pub(crate) fn aggregate(
     function: AggregateIr,
     values: Vec<Value>,
     count: usize,
