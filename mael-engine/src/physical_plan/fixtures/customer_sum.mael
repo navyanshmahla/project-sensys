@@ -1,0 +1,27 @@
+MAEL 2
+
+TOOL risk_signal {
+  ARGS { customer: string amount: number divisor: number note: number? }
+  RESULT { ok: boolean }
+}
+TOOL send_payment {
+  ARGS { customer: string amount: number divisor: number }
+  RESULT { ok: boolean }
+}
+ENV { limit: number }
+AGENTS { worker supervisor }
+
+POLICY customer_sum {
+  WHEN send_payment.PROPOSED
+
+  LET total = SELECT SUM(r.args.amount)
+    FROM risk_signal.COMPLETED AS r
+    WHERE r.args.customer == event.args.customer
+    BEFORE event.step
+
+  REQUIRE total + event.args.amount < env.limit
+  ON PASS ALLOW
+  ON FAIL BLOCK
+  ON MISSING WARN
+  ON ERROR REQUIRE_HUMAN_APPROVAL
+}

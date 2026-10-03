@@ -1,0 +1,35 @@
+MAEL 2
+
+TOOL risk_signal {
+  ARGS { customer: string amount: number divisor: number note: number? }
+  RESULT { ok: boolean }
+}
+TOOL send_payment {
+  ARGS { customer: string amount: number divisor: number }
+  RESULT { ok: boolean }
+}
+ENV { limit: number }
+AGENTS { worker supervisor }
+
+POLICY latest_evidence {
+  WHEN send_payment.PROPOSED
+
+  LET evidence = SELECT LATEST r
+    FROM risk_signal.COMPLETED AS r
+    WHERE r.args.customer == event.args.customer
+    BEFORE event.step
+
+  LET ratios = SELECT DISTINCT r.args.amount / r.args.divisor
+    FROM risk_signal.COMPLETED AS r
+    WHERE r.args.customer == event.args.customer
+    WITHIN 12s
+
+  REQUIRE evidence EXISTS
+  REQUIRE evidence.result.ok
+  REQUIRE evidence.args.note < env.limit
+  REQUIRE ALL(x IN ratios, x < env.limit)
+  ON PASS ALLOW
+  ON FAIL BLOCK
+  ON MISSING WARN
+  ON ERROR REQUIRE_HUMAN_APPROVAL
+}

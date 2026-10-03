@@ -10,6 +10,14 @@ pub(crate) mod validate;
 #[cfg(test)]
 mod execution_tests;
 #[cfg(test)]
+mod fixtures;
+#[cfg(test)]
+mod model_tests;
+#[cfg(test)]
+mod report_tests;
+#[cfg(test)]
+mod scaling_tests;
+#[cfg(test)]
 mod test_executor;
 #[cfg(test)]
 mod tests;
