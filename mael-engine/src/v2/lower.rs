@@ -489,6 +489,7 @@ fn lower_runtime(r: &RuntimeDeclAst) -> RuntimeDefaultsIr {
         malformed_event: decision(r.malformed_event),
         missing_value: decision(r.missing_value),
         evaluation_error: decision(r.evaluation_error),
+        max_lateness: r.max_lateness.as_deref().and_then(duration_ns),
     }
 }
 fn default_runtime() -> RuntimeDefaultsIr {
@@ -497,6 +498,7 @@ fn default_runtime() -> RuntimeDefaultsIr {
         malformed_event: DecisionIr::Block,
         missing_value: DecisionIr::Block,
         evaluation_error: DecisionIr::Block,
+        max_lateness: None,
     }
 }
 fn decision(e: EffectAst) -> DecisionIr {

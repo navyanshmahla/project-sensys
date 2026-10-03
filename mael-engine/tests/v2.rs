@@ -293,3 +293,29 @@ proptest! {
         prop_assert!(result.is_ok());
     }
 }
+
+#[test]
+fn runtime_max_lateness_is_optional_and_lowers_to_nanoseconds() {
+    let without = compile_mael_v2_source(source(), ctx()).unwrap();
+    assert_eq!(without.runtime.max_lateness, None);
+    assert!(!to_canonical_cbor(&without)
+        .unwrap()
+        .windows(12)
+        .any(|w| w == b"max_lateness"));
+    let with = source().replace(
+        "EVALUATION_ERROR: BLOCK",
+        "EVALUATION_ERROR: BLOCK\n  MAX_LATENESS: 30s",
+    );
+    let artifact = compile_mael_v2_source(&with, ctx()).unwrap();
+    assert_eq!(
+        artifact.runtime.max_lateness.as_deref(),
+        Some("30000000000")
+    );
+    let duplicate = with.replace("MAX_LATENESS: 30s", "MAX_LATENESS: 30s\n  MAX_LATENESS: 1m");
+    assert!(compile_mael_v2_source(&duplicate, ctx())
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate runtime key"));
+    let bad = with.replace("MAX_LATENESS: 30s", "MAX_LATENESS: BLOCK");
+    assert!(compile_mael_v2_source(&bad, ctx()).is_err());
+}

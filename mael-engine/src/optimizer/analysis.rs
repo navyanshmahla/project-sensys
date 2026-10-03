@@ -1644,6 +1644,7 @@ mod tests {
                 malformed_event: DecisionIr::Block,
                 missing_value: DecisionIr::Block,
                 evaluation_error: DecisionIr::Block,
+                max_lateness: None,
             },
             bundle: LogicalBundlePlan {
                 policy_bundle_id: "bundle".into(),

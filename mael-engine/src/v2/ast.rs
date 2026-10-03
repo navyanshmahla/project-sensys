@@ -77,6 +77,9 @@ pub struct RuntimeDeclAst {
     pub malformed_event: EffectAst,
     pub missing_value: EffectAst,
     pub evaluation_error: EffectAst,
+    /// `MAX_LATENESS: <duration>`: how far behind the newest admitted
+    /// timestamp an event or proposal may be. Absent means unbounded.
+    pub max_lateness: Option<String>,
     pub span: SourceSpan,
 }
 

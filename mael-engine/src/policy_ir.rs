@@ -60,6 +60,12 @@ pub struct RuntimeDefaultsIr {
     pub malformed_event: DecisionIr,
     pub missing_value: DecisionIr,
     pub evaluation_error: DecisionIr,
+    /// Allowed lateness in nanoseconds: an event or proposal whose timestamp
+    /// is more than this behind the newest admitted timestamp is malformed.
+    /// `None` is unbounded. Omitted from the artifact when `None`, so bundles
+    /// without it keep their hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lateness: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -162,9 +162,18 @@ impl Parser {
         let mut malformed = None;
         let mut missing = None;
         let mut evaluation = None;
+        let mut lateness = None;
         while !self.at(&TokenKind::RBrace) {
             let key = self.word("runtime key")?;
             self.expect(TokenKind::Colon, "`:`")?;
+            if key == "MAX_LATENESS" {
+                if lateness.is_some() {
+                    return Err(self.err_prev("duplicate runtime key"));
+                }
+                lateness = Some(self.parse_duration_literal()?);
+                self.take(&TokenKind::Comma);
+                continue;
+            }
             let effect = self.parse_effect()?;
             match key.as_str() {
                 "UNMATCHED_TOOL" if unmatched.is_none() => unmatched = Some(effect),
@@ -184,8 +193,22 @@ impl Parser {
             malformed_event: malformed.unwrap_or(EffectAst::Block),
             missing_value: missing.unwrap_or(EffectAst::Block),
             evaluation_error: evaluation.unwrap_or(EffectAst::Block),
+            max_lateness: lateness,
             span: join(start, end),
         })
+    }
+
+    /// `<number><unit>` such as `30s`, as written in `WITHIN` windows.
+    fn parse_duration_literal(&mut self) -> Result<String, ParseError> {
+        let token = self.advance().clone();
+        let TokenKind::Number(number) = token.kind else {
+            return Err(ParseError::new("expected duration", token.span));
+        };
+        let unit = self.word("duration unit")?;
+        if !is_duration_unit(&unit) {
+            return Err(self.err_prev("unknown duration unit"));
+        }
+        Ok(format!("{number}{unit}"))
     }
 
     fn parse_policy(&mut self) -> Result<PolicyAst, ParseError> {

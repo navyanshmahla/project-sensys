@@ -148,6 +148,7 @@ fn program(bindings: Vec<BindingIr>, requirements: Vec<ExprIr>) -> CompiledPolic
             malformed_event: DecisionIr::Block,
             missing_value: DecisionIr::Block,
             evaluation_error: DecisionIr::Block,
+            max_lateness: None,
         },
         bundle: PolicyBundleV2Ir {
             policy_bundle_id: "test".into(),
