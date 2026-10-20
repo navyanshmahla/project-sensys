@@ -3,13 +3,13 @@ title: Physical Executor Benchmarks
 ---
 
 How the physical-plan executor is tested for correctness and for scaling, and
-what the catalogue upgrade on the `mael-physical-benchmarks` branch changed.
+what the catalogue upgrade on the `sensys-physical-benchmarks` branch changed.
 The executor measured here is the Rust `test_executor`, the reference for the
 Lean executor's data structures; it is not the production kernel.
 
 ## Why not search
 
-The earlier experiment on `mael-global-plan-search` tried cost-based search
+The earlier experiment on `sensys-global-plan-search` tried cost-based search
 over alternative implementations (Deferred vs incremental vs cached, hash vs
 nested join, retained vs transient sources). The rule-based default planner
 tied the best measured candidate in every workload, and the cost model's
@@ -48,7 +48,7 @@ and compares the plan.
 
 ## Watermarks and allowed lateness
 
-Mael polices swarms, so arrival order (steps, assigned at admission) and
+SenSys polices swarms, so arrival order (steps, assigned at admission) and
 wall-clock order differ. Lookups never assume ordered time (`time_hi` above).
 Deleting a row, however, needs a promise that nothing can reach it again, and
 with unordered time that promise is a watermark: `W` = newest admitted
@@ -91,7 +91,7 @@ equal too. A churn stream (every event a new customer and a new amount) runs
 a grouped window and a keyed window to prove inactive groups and buckets are
 expired. Both sizes are multiples of every stream's period (2048 steps), so
 the window contents are identical and no tolerance is needed. Defaults:
-`S = 2048` in debug, `20 480` in release; `MAEL_SCALE` scales it.
+`S = 2048` in debug, `20 480` in release; `SENSYS_SCALE` scales it.
 
 `weighted_exposure` has no window: its maintained join grows with history by
 construction, so only its decision reads are gated and the one-customer

@@ -29,4 +29,4 @@ dist/
 build/
 
 # Local compiler scratch files
-mael-engine/examples/
+sensys-engine/examples/

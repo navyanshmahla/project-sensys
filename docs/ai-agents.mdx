@@ -1,11 +1,11 @@
 ---
 title: "AI Agent Access"
-description: "How AI coding agents should consume Mael documentation and repository context."
+description: "How AI coding agents should consume SenSys documentation and repository context."
 ---
 
 # AI Agent Access
 
-Mael docs should be readable by humans and AI agents.
+SenSys docs should be readable by humans and AI agents.
 
 Expected public surfaces:
 
@@ -25,25 +25,25 @@ docs/
 
 ## Intended Agent Workflow
 
-When an AI coding agent is working on Mael, it should read:
+When an AI coding agent is working on SenSys, it should read:
 
 1. `AGENTS.md` for repository-level behavior and project boundaries.
-2. `skill.md` for compact Mael-specific context.
+2. `skill.md` for compact SenSys-specific context.
 3. `docs/ir-v1.mdx` for canonical runtime IR.
-4. `docs/mael-syntax-v1.mdx` for source language syntax.
-5. `docs/mael-examples-v1.mdx` for concrete policy examples.
+4. `docs/sensys-syntax-v1.mdx` for source language syntax.
+5. `docs/sensys-examples-v1.mdx` for concrete policy examples.
 
 ## MCP Direction
 
 Mintlify can expose documentation through MCP for public docs.
 
-Later, Mael may also provide a dedicated MCP server with tools like:
+Later, SenSys may also provide a dedicated MCP server with tools like:
 
 ```text
-search_mael_docs(query)
-get_mael_ir_spec()
-get_mael_syntax_spec()
-get_mael_examples()
+search_sensys_docs(query)
+get_sensys_ir_spec()
+get_sensys_syntax_spec()
+get_sensys_examples()
 ```
 
 For now, the source of truth is the docs content in this repo.

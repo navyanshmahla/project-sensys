@@ -1,12 +1,12 @@
 ---
 title: "IR V1"
-description: "Canonical ToolCallIR, EventIR, and PolicyIR definitions for Mael Engine V1."
+description: "Canonical ToolCallIR, EventIR, and PolicyIR definitions for SenSys Engine V1."
 ---
 
-# Mael IR V1
+# SenSys IR V1
 
 This document defines the canonical V1 intermediate representations consumed by
-Mael Engine.
+SenSys Engine.
 
 V1 is tool-call-only. It does not include natural-language response semantics or
 reasoning-token policies.
@@ -97,8 +97,8 @@ Requirements that depend on result should normally match status == "completed".
 
 ## PolicyIR
 
-PolicyIR is the normalized representation produced from `.mael` source and
-consumed by Mael Engine.
+PolicyIR is the normalized representation produced from `.sensys` source and
+consumed by SenSys Engine.
 
 The requirement model is:
 
@@ -277,9 +277,9 @@ effect.on_fail:
 `exists_before`, `not_exists_before`, `all_before`, `count_before`, and
 `latest_before` are not kernel operators. They can be syntax sugar later.
 
-## CompiledMaelBundleIR
+## CompiledSenSysBundleIR
 
-Compiled Mael output wraps PolicyIR with the full contract declarations needed
+Compiled SenSys output wraps PolicyIR with the full contract declarations needed
 for validation and runtime checks.
 
 ```json
@@ -354,9 +354,9 @@ caching, deployment checks, and runtime provenance.
 CLI shape:
 
 ```bash
-mael compile policy.mael --format json
-mael compile policy.mael --format cbor --out policy.maelc --print-hash
-mael hash policy.maelc
+sensys compile policy.sensys --format json
+sensys compile policy.sensys --format cbor --out policy.sensysc --print-hash
+sensys hash policy.sensysc
 ```
 
 CBOR output requires `--out` because it is binary. JSON can be printed to stdout
@@ -457,9 +457,9 @@ Both modes always reach the same decisions.
 Snapshots are canonical CBOR, and the Rust and Lean kernels share the format:
 
 ```text
-format        "mael.kernel.snapshot.v3"
+format        "sensys.kernel.snapshot.v3"
 bundle_hash   SHA-256 of the canonical bundle
-bundle        CompiledMaelBundleIR
+bundle        CompiledSenSysBundleIR
 context       { env }
 root          tree head over all entries
 entries       32-byte event_hash per appended event
@@ -475,7 +475,7 @@ Hashes alone cannot show that a snapshot is the latest one, or that no retained
 event was removed. For that, keep a **signed tree head**:
 
 ```text
-SignedTreeHead { format: "mael.sth.v1", head: { run_id, bundle_hash, tree_size, root },
+SignedTreeHead { format: "sensys.sth.v1", head: { run_id, bundle_hash, tree_size, root },
                  snapshot_digest, signature }   # Ed25519 over canonical CBOR
 ```
 

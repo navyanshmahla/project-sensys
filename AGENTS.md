@@ -1,20 +1,20 @@
-# Mael Agent Instructions
+# SenSys Agent Instructions
 
-This repository contains Mael, a policy engine and kernel for AI agent
+This repository contains SenSys, a policy engine and kernel for AI agent
 tool-call enforcement.
 
 Formal naming:
 
-- Mael: system/runtime/kernel.
+- SenSys: system/runtime/kernel.
 - APL: AI Agent Policy Language.
-- `.mael`: source file extension.
+- `.sensys`: source file extension.
 
 Repository layout:
 
 ```text
-mael-engine/  Rust engine, parser, IR, evaluator, runtime indexes.
-mael-sdk/     SDKs/adapters for agent frameworks.
-mael-llm/     NL policy to .mael compiler assistant.
+sensys-engine/  Rust engine, parser, IR, evaluator, runtime indexes.
+sensys-sdk/     SDKs/adapters for agent frameworks.
+sensys-llm/     NL policy to .sensys compiler assistant.
 docs/         Mintlify docs and internal design specs.
 ```
 
@@ -22,8 +22,8 @@ Before editing implementation, read:
 
 ```text
 docs/ir-v1.mdx
-docs/mael-syntax-v1.mdx
-docs/mael-examples-v1.mdx
+docs/sensys-syntax-v1.mdx
+docs/sensys-examples-v1.mdx
 ```
 
 Design rules:
@@ -31,8 +31,8 @@ Design rules:
 - V1 is tool-call-only.
 - Do not add NL semantic policy enforcement to V1.
 - ToolCallIR, EventIR, and PolicyIR in `docs/ir-v1.mdx` are canonical.
-- Every `.mael` syntax primitive must lower cleanly into PolicyIR.
-- Mael Engine should be implemented in Rust.
+- Every `.sensys` syntax primitive must lower cleanly into PolicyIR.
+- SenSys Engine should be implemented in Rust.
 - The verifier should be deterministic and literal.
 - The engine must not infer hidden ordering between dependencies.
 

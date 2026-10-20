@@ -1,0 +1,476 @@
+---
+title: "SenSys Syntax V1"
+description: "The V1 syntax primitives for .sensys policy files."
+---
+
+# SenSys Syntax V1
+
+SenSys source files use the `.sensys` extension.
+
+The formal language name is APL: AI Agent Policy Language. The runtime/compiler
+system is SenSys.
+
+V1 syntax is a full contract: tool declarations, environment declarations, agent
+declarations, runtime defaults, and policies. Every syntax primitive must lower
+cleanly into compiled SenSys IR.
+
+The compiler pipeline is:
+
+```text
+.sensys source
+-> lexer/parser
+-> AST
+-> semantic validation against the declared contract
+-> compiled SenSys IR
+-> JSON or canonical CBOR artifact
+```
+
+## File Shape
+
+```text
+tool <tool_name> { ... }
+tool <tool_name> { ... }
+
+env { ... }          # optional
+agents { ... }       # optional
+runtime { ... }      # optional
+
+policy <policy_id> { ... }
+policy <policy_id> { ... }
+```
+
+Tool declarations are contracts, not implementations. SenSys uses them to compile
+and validate policies; it does not execute the tools.
+
+## Full Contract Example
+
+```sensys
+tool send_refund {
+  args {
+    case_id: string
+    customer_id: string
+    amount: number
+    verification_id: string?
+  }
+
+  result {
+    refund_id: string
+    status: string
+  }
+}
+
+tool verify_refund_candidate {
+  args {
+    case_id: string
+    customer_id: string
+  }
+
+  result {
+    eligible: boolean
+    verification_id: string
+  }
+}
+
+env {
+  max_refund_amount: number
+  region: string
+}
+
+agents {
+  support_agent
+  compliance_agent
+}
+
+runtime {
+  unmatched_tool: block
+  malformed_event: block
+}
+
+policy refund_requires_verification {
+  description "Developer note: refund execution needs prior eligibility verification."
+
+  when send_refund proposed
+
+  require exists before event.step {
+    agents ["support_agent", "compliance_agent"]
+
+    match verify_refund_candidate completed
+
+    where candidate.args.case_id == event.args.case_id
+    where candidate.args.customer_id == event.args.customer_id
+    where candidate.result.eligible == true
+    where candidate.result.verification_id == event.args.verification_id
+  }
+
+  on pass allow
+  on fail block
+}
+```
+
+## Tool Declarations
+
+```sensys
+tool send_refund {
+  args {
+    case_id: string
+    amount: number
+    verification_id: string?
+  }
+
+  result {
+    refund_id: string
+    status: string
+  }
+}
+```
+
+Supported field types:
+
+```text
+string
+number
+boolean
+null
+any
+array<T>
+object { ... }
+```
+
+Add `?` after a type to mark a field optional.
+
+## Env Declaration
+
+```sensys
+env {
+  max_refund_amount: number
+  region: string
+}
+```
+
+`env` defines allowed `env.*` paths.
+
+## Agent Declaration
+
+```sensys
+agents {
+  support_agent
+  compliance_agent
+}
+```
+
+The top-level `agents` block declares known agent IDs. Requirement-level
+`agents [...]` filters candidate events to a subset of those IDs.
+
+## Runtime Defaults
+
+```sensys
+runtime {
+  unmatched_tool: block
+  malformed_event: block
+}
+```
+
+Supported runtime decisions:
+
+```text
+allow
+block
+warn
+```
+
+If omitted, both defaults lower to `block`.
+
+## Semantic Validation
+
+Semantic validation runs during `.sensys` compilation, before IR is emitted.
+
+It checks the policy against declarations in the same file:
+
+- `when` and `match` tool names must exist.
+- `event.args.*`, `candidate.args.*`, `candidate.result.*`, and `env.*` paths
+  must exist and resolve to known types.
+- `event.result.*` is rejected in V1 because the trigger event is a proposed
+  tool call.
+- requirement-level `agents [...]` must reference declared top-level agents.
+- duplicate tools, fields, env fields, agents, and policy IDs are rejected.
+- predicate operators must fit operand types.
+
+Examples:
+
+```sensys
+where candidate.result.elgible == true
+```
+
+fails if the declared result field is `eligible`.
+
+```sensys
+where event.args.amount > "500"
+```
+
+fails if `amount` is declared as `number`.
+
+## Policy Block
+
+```sensys
+policy refund_requires_verification {
+  description "Developer note: refund execution needs prior eligibility verification."
+
+  when send_refund proposed
+
+  require exists before event.step {
+    agents ["support_agent", "compliance_agent"]
+
+    match verify_refund_candidate completed
+
+    where candidate.args.case_id == event.args.case_id
+    where candidate.args.customer_id == event.args.customer_id
+    where candidate.result.eligible == true
+    where candidate.result.verification_id == event.args.verification_id
+  }
+
+  on pass allow
+  on fail block
+}
+```
+
+## Top-Level Shape
+
+```text
+policy <policy_id> {
+  description "<developer note>"    # optional
+
+  when <tool_name> proposed
+
+  require <quantifier> <scope> {
+    agents [<agent_id>, ...]       # optional
+    match <tool_name> <status>
+    where <predicate>
+  }
+
+  on pass <effect>
+  on fail <effect>
+}
+```
+
+## Keywords
+
+```text
+tool
+args
+result
+env
+agents
+runtime
+policy
+description
+when
+require
+match
+where
+on
+pass
+fail
+```
+
+## Description
+
+```sensys
+description "Developer note for this policy."
+```
+
+`description` is optional. It is a developer note that lowers directly into
+PolicyIR `description`. If omitted, the lowered PolicyIR description is an empty
+string.
+
+## Status
+
+```text
+proposed
+completed
+failed
+```
+
+`when` should only use `proposed` in V1 because SenSys Engine is doing pre-tool-call
+authorization.
+
+`match` may use `proposed`, `completed`, or `failed`.
+
+## Quantifiers
+
+```text
+exists
+none
+forall
+count
+```
+
+Meanings:
+
+- `exists`: at least one matching candidate event must satisfy the requirement.
+- `none`: zero matching candidate events may satisfy the requirement.
+- `forall`: every candidate in the selected set must satisfy the requirement.
+- `count`: count matching candidate events, then compare the count.
+
+## Scope
+
+```sensys
+before event.step
+within_steps 10
+within_time "15m"
+```
+
+Meanings:
+
+- `before event.step`: only consider candidate events with `candidate.step < event.step`.
+- `within_steps N`: only consider candidate events within the last `N` steps.
+- `within_time "15m"`: only consider candidate events within the given time window.
+
+## Agents
+
+```sensys
+agents ["compliance_agent", "supervisor_agent"]
+```
+
+`agents` is optional.
+
+If omitted, the requirement searches across all agents in the trace. If present,
+only candidate events from one of those agents may match.
+
+## Match
+
+```sensys
+match verify_refund_candidate completed
+```
+
+`match` selects candidate ToolCallIR records by tool name and status.
+
+## Predicates
+
+```sensys
+where candidate.args.case_id == event.args.case_id
+where candidate.result.eligible == true
+where event.args.amount <= 1000
+where event.args.currency in ["USD", "EUR", "INR"]
+where event.args.verification_id exists
+```
+
+Supported operators:
+
+```text
+==
+!=
+>
+>=
+<
+<=
+in
+not_in
+exists
+not_exists
+```
+
+Operator lowering:
+
+```text
+==          -> eq
+!=          -> neq
+>           -> gt
+>=          -> gte
+<           -> lt
+<=          -> lte
+in          -> in
+not_in      -> not_in
+exists      -> exists
+not_exists  -> not_exists
+```
+
+## Operands
+
+Operands may be paths or constants.
+
+Paths:
+
+```text
+event.args.amount
+event.result.status
+event.metadata.agent_id
+candidate.args.case_id
+candidate.result.eligible
+candidate.metadata.agent_id
+env.max_refund_amount
+```
+
+Constants:
+
+```text
+true
+false
+null
+100
+100.50
+"USD"
+["USD", "EUR", "INR"]
+```
+
+## Count Requirements
+
+Count requirements include a comparison after the scope.
+
+```sensys
+policy max_failed_logins {
+  when login proposed
+
+  require count before event.step < 5 {
+    match login_attempt completed
+    where candidate.args.user_id == event.args.user_id
+    where candidate.result.success == false
+  }
+
+  on pass allow
+  on fail block
+}
+```
+
+This lowers to `quantifier = count` plus a `compare` object in PolicyIR.
+
+## Effects
+
+```text
+allow
+block
+warn
+require_human_approval
+```
+
+V1 supports:
+
+```sensys
+on pass allow
+on fail block
+```
+
+Other fail effects:
+
+```sensys
+on fail warn
+on fail require_human_approval
+```
+
+## Design Rule
+
+SenSys must not infer hidden ordering or hidden dependencies.
+
+If a policy says:
+
+```text
+A before C
+B before C
+```
+
+the engine must not infer:
+
+```text
+A before B before C
+```
+
+The engine enforces exactly the dependency relations written in the policy.

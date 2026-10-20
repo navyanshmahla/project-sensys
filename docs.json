@@ -1,8 +1,8 @@
 {
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
-  "name": "Mael",
-  "description": "Mael is a policy engine and kernel for AI agent tool-call enforcement.",
+  "name": "SenSys",
+  "description": "SenSys is a policy engine and kernel for AI agent tool-call enforcement.",
   "colors": {
     "primary": "#2563EB",
     "light": "#3B82F6",
@@ -18,8 +18,8 @@
             "pages": [
               "docs/index",
               "docs/ir-v1",
-              "docs/mael-syntax-v1",
-              "docs/mael-examples-v1",
+              "docs/sensys-syntax-v1",
+              "docs/sensys-examples-v1",
               "docs/testing/strategy",
               "docs/testing/mutation-testing",
               "docs/ai-agents"

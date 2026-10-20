@@ -1,0 +1,38 @@
+SENSYS 2
+
+TOOL risk_signal {
+  ARGS { customer: string amount: number divisor: number note: number? }
+  RESULT { ok: boolean }
+}
+TOOL send_payment {
+  ARGS { customer: string amount: number divisor: number }
+  RESULT { ok: boolean }
+}
+ENV { limit: number }
+AGENTS { worker supervisor }
+
+POLICY recent_customer_exposure {
+  WHEN send_payment.PROPOSED
+
+  LET recent = SELECT {
+    pairs: COUNT()
+    weighted: SUM(r.args.amount * p.args.amount)
+  }
+    FROM risk_signal.COMPLETED AS r
+    JOIN send_payment.COMPLETED AS p ON r.args.customer == p.args.customer
+    WHERE r.args.customer == event.args.customer
+    WITHIN 12s
+
+  LET failures = SELECT COUNT()
+    FROM send_payment.FAILED AS f
+    WHERE f.args.customer == event.args.customer
+    WITHIN 8 STEPS
+
+  REQUIRE recent.weighted + event.args.amount < env.limit
+  REQUIRE recent.pairs < 100
+  REQUIRE failures < 3
+  ON PASS ALLOW
+  ON FAIL BLOCK
+  ON MISSING WARN
+  ON ERROR REQUIRE_HUMAN_APPROVAL
+}

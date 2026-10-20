@@ -2,12 +2,12 @@
 title: Testing Strategy
 ---
 
-Mael uses several test layers because parser/compiler bugs usually hide in
+SenSys uses several test layers because parser/compiler bugs usually hide in
 edge cases rather than happy-path examples.
 
 ## Rust Tests
 
-Run the normal engine suite from `mael-engine`:
+Run the normal engine suite from `sensys-engine`:
 
 ```bash
 cargo test
@@ -47,7 +47,7 @@ See `docs/physical-benchmarks.mdx` for the methodology and results.
 
 ## Lean Model
 
-Run the formal model from `mael-formal`:
+Run the formal model from `sensys-formal`:
 
 ```bash
 lake build

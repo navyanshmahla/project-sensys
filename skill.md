@@ -1,26 +1,26 @@
-# Mael Skill
+# SenSys Skill
 
-Use this skill when working on Mael, the policy engine and kernel for AI agent
+Use this skill when working on SenSys, the policy engine and kernel for AI agent
 tool-call enforcement.
 
 ## Context
 
-Mael has three major parts:
+SenSys has three major parts:
 
-- `mael-engine`: Rust engine/parser/evaluator.
-- `mael-sdk`: framework adapters and pre-tool-call hooks.
-- `mael-llm`: natural-language policy to `.mael` compiler assistant.
+- `sensys-engine`: Rust engine/parser/evaluator.
+- `sensys-sdk`: framework adapters and pre-tool-call hooks.
+- `sensys-llm`: natural-language policy to `.sensys` compiler assistant.
 
 The formal policy language is APL, AI Agent Policy Language. Source files use
-the `.mael` extension.
+the `.sensys` extension.
 
 ## Canonical Docs
 
 Read these first:
 
 - `docs/ir-v1.mdx`
-- `docs/mael-syntax-v1.mdx`
-- `docs/mael-examples-v1.mdx`
+- `docs/sensys-syntax-v1.mdx`
+- `docs/sensys-examples-v1.mdx`
 
 ## Current Scope
 
@@ -34,7 +34,7 @@ Out of scope for V1:
 
 ## Core Model
 
-Mael evaluates a proposed ToolCallIR against prior ToolCallIR records in an
+SenSys evaluates a proposed ToolCallIR against prior ToolCallIR records in an
 EventIR trace.
 
 PolicyIR requirements use:
@@ -43,5 +43,5 @@ PolicyIR requirements use:
 quantifier + scope + optional agent_ids + pattern + predicates
 ```
 
-Every `.mael` syntax primitive must lower directly into PolicyIR.
+Every `.sensys` syntax primitive must lower directly into PolicyIR.
 
