@@ -15,22 +15,22 @@ Repository layout:
 sensys-engine/  Rust engine, parser, IR, evaluator, runtime indexes.
 sensys-sdk/     SDKs/adapters for agent frameworks.
 sensys-llm/     NL policy to .sensys compiler assistant.
-docs/         Mintlify docs and internal design specs.
+internal/       Internal Mintlify docs site and design specs (docs.json + docs/).
 ```
 
 Before editing implementation, read:
 
 ```text
-docs/ir-v1.mdx
-docs/sensys-syntax-v1.mdx
-docs/sensys-examples-v1.mdx
+internal/docs/ir-v1.mdx
+internal/docs/sensys-syntax-v1.mdx
+internal/docs/sensys-examples-v1.mdx
 ```
 
 Design rules:
 
 - V1 is tool-call-only.
 - Do not add NL semantic policy enforcement to V1.
-- ToolCallIR, EventIR, and PolicyIR in `docs/ir-v1.mdx` are canonical.
+- ToolCallIR, EventIR, and PolicyIR in `internal/docs/ir-v1.mdx` are canonical.
 - Every `.sensys` syntax primitive must lower cleanly into PolicyIR.
 - SenSys Engine should be implemented in Rust.
 - The verifier should be deterministic and literal.

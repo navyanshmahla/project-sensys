@@ -20,6 +20,7 @@
               "docs/ir-v1",
               "docs/sensys-syntax-v1",
               "docs/sensys-examples-v1",
+              "docs/physical-benchmarks",
               "docs/testing/strategy",
               "docs/testing/mutation-testing",
               "docs/ai-agents"

@@ -18,9 +18,9 @@ the `.sensys` extension.
 
 Read these first:
 
-- `docs/ir-v1.mdx`
-- `docs/sensys-syntax-v1.mdx`
-- `docs/sensys-examples-v1.mdx`
+- `internal/docs/ir-v1.mdx`
+- `internal/docs/sensys-syntax-v1.mdx`
+- `internal/docs/sensys-examples-v1.mdx`
 
 ## Current Scope
 
