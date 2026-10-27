@@ -1,4 +1,4 @@
-use crate::ast::SourceSpan;
+use crate::span::SourceSpan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(pub u32);

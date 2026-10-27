@@ -12,12 +12,7 @@ use crate::syntax::{SourceEffect, SourcePredicateOp, SourceQuantifier, SourceSta
 use crate::value::OperandIr;
 use std::fmt;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct LoweringContext {
-    pub policy_bundle_id: String,
-    pub version: String,
-    pub environment_id: String,
-}
+pub use crate::v2::LoweringContext;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LowerError {

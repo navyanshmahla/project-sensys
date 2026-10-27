@@ -1,5 +1,5 @@
 use super::ast::*;
-use crate::ast::SourceSpan;
+use crate::span::SourceSpan;
 use crate::policy_ir::PathRootIr;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;

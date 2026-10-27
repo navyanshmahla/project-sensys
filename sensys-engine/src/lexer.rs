@@ -1,4 +1,4 @@
-use crate::ast::SourceSpan;
+use crate::span::SourceSpan;
 use crate::diagnostic::LexError;
 
 #[derive(Debug, Clone, PartialEq)]

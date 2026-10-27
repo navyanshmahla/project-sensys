@@ -1,6 +1,5 @@
 use super::ast::*;
 use super::semantic::{SemanticModelV2, SemanticType, ValidatedProgramV2};
-use crate::lower::LoweringContext;
 use crate::policy_ir::*;
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -8,9 +7,16 @@ use num_traits::{One, Zero};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct LoweringContext {
+    pub policy_bundle_id: String,
+    pub version: String,
+    pub environment_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct LowerErrorV2 {
     pub message: String,
-    pub span: crate::ast::SourceSpan,
+    pub span: crate::span::SourceSpan,
 }
 impl fmt::Display for LowerErrorV2 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -354,7 +360,7 @@ fn lower_expr(e: &ExprAst, model: &SemanticModelV2) -> Result<ExprIr, LowerError
 fn exact(
     text: &str,
     percent: bool,
-    span: crate::ast::SourceSpan,
+    span: crate::span::SourceSpan,
 ) -> Result<ExactNumberIr, LowerErrorV2> {
     let mut pieces = text.split('.');
     let whole = pieces.next().unwrap_or("0");

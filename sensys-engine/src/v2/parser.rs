@@ -1,5 +1,5 @@
 use super::ast::*;
-use crate::ast::SourceSpan;
+use crate::span::SourceSpan;
 use crate::diagnostic::ParseError;
 use crate::lexer::{lex_sensys, Token, TokenKind};
 

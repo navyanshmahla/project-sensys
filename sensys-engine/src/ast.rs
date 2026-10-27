@@ -1,28 +1,7 @@
 use crate::syntax::{SourceEffect, SourcePredicateOp, SourceQuantifier, SourceStatus};
 use crate::value::JsonValue;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SourceSpan {
-    pub start: usize,
-    pub end: usize,
-    pub line: usize,
-    pub column: usize,
-}
-
-impl SourceSpan {
-    pub const fn new(start: usize, end: usize, line: usize, column: usize) -> Self {
-        Self {
-            start,
-            end,
-            line,
-            column,
-        }
-    }
-
-    pub const fn synthetic() -> Self {
-        Self::new(0, 0, 0, 0)
-    }
-}
+pub use crate::span::SourceSpan;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SenSysFileAst {

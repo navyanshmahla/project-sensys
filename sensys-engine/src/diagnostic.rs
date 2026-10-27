@@ -1,4 +1,4 @@
-use crate::ast::SourceSpan;
+use crate::span::SourceSpan;
 use crate::lower::LowerError;
 use crate::semantic::SemanticError;
 use std::fmt;

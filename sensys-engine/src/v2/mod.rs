@@ -8,7 +8,6 @@ pub use parser::*;
 pub use semantic::*;
 
 use crate::diagnostic::ParseError;
-use crate::lower::LoweringContext;
 use crate::policy_ir::CompiledPolicyProgramIr;
 use std::fmt;
 
