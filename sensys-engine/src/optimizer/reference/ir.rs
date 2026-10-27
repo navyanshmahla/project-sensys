@@ -11,7 +11,7 @@ struct Row {
 }
 
 struct Interpreter<'a> {
-    policy: &'a PolicyRuleV2Ir,
+    policy: &'a PolicyRuleIr,
     input: &'a Input,
     cache: BTreeMap<String, EvalResult<Value>>,
     /// Existence results computed without evaluating ordering or projection.
@@ -21,7 +21,7 @@ struct Interpreter<'a> {
 }
 
 impl<'a> Interpreter<'a> {
-    fn new(policy: &'a PolicyRuleV2Ir, input: &'a Input) -> Self {
+    fn new(policy: &'a PolicyRuleIr, input: &'a Input) -> Self {
         Self {
             policy,
             input,
@@ -518,7 +518,7 @@ pub(crate) fn evaluate_ir(program: &CompiledPolicyProgramIr, input: &Input) -> E
 /// Force exactly one binding and its dependencies, without evaluating triggers
 /// or requirements. This uses a new cache, just like a new decision.
 pub(crate) fn evaluate_ir_binding(
-    policy: &PolicyRuleV2Ir,
+    policy: &PolicyRuleIr,
     input: &Input,
     name: &str,
 ) -> BindingEvaluation {

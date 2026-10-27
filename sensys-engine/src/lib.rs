@@ -18,7 +18,7 @@ pub(crate) mod optimizer;
 pub(crate) mod physical_plan;
 pub mod policy_ir;
 pub mod span;
-pub mod v2;
+pub mod frontend;
 
 pub use artifact::*;
 pub use diagnostic::*;
@@ -27,4 +27,4 @@ pub use lexer::*;
 pub use physical_plan::debug::compile_physical_plan_debug_json;
 pub use policy_ir::{CompiledPolicyProgramIr, ExactNumberIr};
 pub use span::*;
-pub use v2::*;
+pub use frontend::*;

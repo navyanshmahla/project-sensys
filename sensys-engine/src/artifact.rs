@@ -53,12 +53,12 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{compile_sensys_v2_source, CompiledPolicyProgramIr, LoweringContext};
+    use crate::{compile_sensys_source, CompiledPolicyProgramIr, LoweringContext};
     use serde_json::Value;
 
     fn program() -> CompiledPolicyProgramIr {
-        compile_sensys_v2_source(
-            "SENSYS 2 TOOL send_refund { ARGS { case_id: string } RESULT {} }",
+        compile_sensys_source(
+            "SENSYS 1 TOOL send_refund { ARGS { case_id: string } RESULT {} }",
             LoweringContext {
                 policy_bundle_id: "bundle".to_string(),
                 version: "0.1.0".to_string(),

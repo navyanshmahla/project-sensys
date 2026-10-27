@@ -1,4 +1,4 @@
-//! Internal, bounded V2 optimizer. Its output is not a canonical artifact.
+//! Internal, bounded optimizer. Its output is not a canonical artifact.
 pub(crate) mod analysis;
 mod incremental;
 mod relational;

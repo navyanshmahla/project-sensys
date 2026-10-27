@@ -12,13 +12,13 @@ use crate::policy_ir::CompiledPolicyProgramIr;
 use std::fmt;
 
 #[derive(Debug)]
-pub enum CompileErrorV2 {
+pub enum CompileError {
     Parse(ParseError),
-    Semantic(SemanticErrorV2),
-    Lower(LowerErrorV2),
+    Semantic(SemanticError),
+    Lower(LowerError),
 }
 
-impl fmt::Display for CompileErrorV2 {
+impl fmt::Display for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Parse(e) => write!(f, "{e}"),
@@ -27,28 +27,28 @@ impl fmt::Display for CompileErrorV2 {
         }
     }
 }
-impl std::error::Error for CompileErrorV2 {}
-impl From<ParseError> for CompileErrorV2 {
+impl std::error::Error for CompileError {}
+impl From<ParseError> for CompileError {
     fn from(v: ParseError) -> Self {
         Self::Parse(v)
     }
 }
-impl From<SemanticErrorV2> for CompileErrorV2 {
-    fn from(v: SemanticErrorV2) -> Self {
+impl From<SemanticError> for CompileError {
+    fn from(v: SemanticError) -> Self {
         Self::Semantic(v)
     }
 }
-impl From<LowerErrorV2> for CompileErrorV2 {
-    fn from(v: LowerErrorV2) -> Self {
+impl From<LowerError> for CompileError {
+    fn from(v: LowerError) -> Self {
         Self::Lower(v)
     }
 }
 
-pub fn compile_sensys_v2_source(
+pub fn compile_sensys_source(
     source: &str,
     ctx: LoweringContext,
-) -> Result<CompiledPolicyProgramIr, CompileErrorV2> {
-    let ast = parse_sensys_v2(source)?;
-    let validated = validate_sensys_v2(ast)?;
-    Ok(lower_sensys_v2(validated, ctx)?)
+) -> Result<CompiledPolicyProgramIr, CompileError> {
+    let ast = parse_sensys(source)?;
+    let validated = validate_sensys(ast)?;
+    Ok(lower_sensys(validated, ctx)?)
 }

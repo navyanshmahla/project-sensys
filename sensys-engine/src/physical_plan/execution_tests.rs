@@ -14,17 +14,17 @@ use crate::optimizer::{
     search::{optimize, OptimizerOptions},
 };
 use crate::policy_ir::CompiledPolicyProgramIr;
-use crate::{compile_sensys_v2_source, LoweringContext};
+use crate::{compile_sensys_source, LoweringContext};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
 fn compile(body: &str, optimize_first: bool) -> (CompiledPolicyProgramIr, PhysicalProgramPlan) {
-    let text = format!("SENSYS 2
+    let text = format!("SENSYS 1
         TOOL observe {{ ARGS {{ customer: string amount: number divisor: number note: number? }} RESULT {{ ok: boolean }} }}
         TOOL pay {{ ARGS {{ customer: string amount: number divisor: number }} RESULT {{ ok: boolean }} }}
         ENV {{ limit: number }} AGENTS {{ worker supervisor }}
         POLICY p {{ WHEN pay.PROPOSED {body} ON PASS ALLOW ON FAIL BLOCK ON MISSING WARN ON ERROR REQUIRE_HUMAN_APPROVAL }}");
-    let ir = compile_sensys_v2_source(
+    let ir = compile_sensys_source(
         &text,
         LoweringContext {
             policy_bundle_id: "physical".into(),

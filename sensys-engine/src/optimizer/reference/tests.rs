@@ -132,7 +132,7 @@ fn bound(name: &str, query: QueryIr) -> BindingIr {
 }
 fn program(bindings: Vec<BindingIr>, requirements: Vec<ExprIr>) -> CompiledPolicyProgramIr {
     CompiledPolicyProgramIr {
-        ir_version: 2,
+        ir_version: POLICY_IR_VERSION,
         tool_registry: ["read", "other", "act"]
             .into_iter()
             .map(|name| ToolSchemaIr {
@@ -150,20 +150,20 @@ fn program(bindings: Vec<BindingIr>, requirements: Vec<ExprIr>) -> CompiledPolic
             evaluation_error: DecisionIr::Block,
             max_lateness: None,
         },
-        bundle: PolicyBundleV2Ir {
+        bundle: PolicyBundleIr {
             policy_bundle_id: "test".into(),
             version: "2".into(),
             environment_id: "test".into(),
-            policies: vec![PolicyRuleV2Ir {
+            policies: vec![PolicyRuleIr {
                 policy_id: "p".into(),
                 description: String::new(),
-                trigger: TriggerV2Ir {
+                trigger: TriggerIr {
                     tool: "act".into(),
                     filters: Vec::new(),
                 },
                 bindings,
                 requirements,
-                effects: EffectsV2Ir {
+                effects: EffectsIr {
                     on_pass: DecisionIr::Allow,
                     on_fail: DecisionIr::Warn,
                     on_missing: DecisionIr::RequireHumanApproval,

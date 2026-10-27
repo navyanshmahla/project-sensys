@@ -3,42 +3,9 @@ use crate::span::SourceSpan;
 use crate::diagnostic::ParseError;
 use crate::lexer::{lex_sensys, Token, TokenKind};
 
-pub fn parse_sensys_v2(source: &str) -> Result<ProgramAst, ParseError> {
+pub fn parse_sensys(source: &str) -> Result<ProgramAst, ParseError> {
     let tokens = lex_sensys(source).map_err(|e| ParseError::new(e.message, e.span))?;
     Parser::new(tokens).parse_program()
-}
-
-pub fn is_sensys_v2_source(source: &str) -> Result<bool, ParseError> {
-    let tokens = lex_sensys(source).map_err(|e| ParseError::new(e.message, e.span))?;
-    let Some(first) = tokens.first() else {
-        return Ok(false);
-    };
-    let TokenKind::Ident(word) = &first.kind else {
-        return Ok(false);
-    };
-    if word != "SENSYS" {
-        if word.eq_ignore_ascii_case("SENSYS") {
-            return Err(ParseError::new(
-                "V2 keyword must be uppercase `SENSYS`",
-                first.span,
-            ));
-        }
-        return Ok(false);
-    }
-    let version = tokens
-        .get(1)
-        .ok_or_else(|| ParseError::new("missing SenSys language version", first.span))?;
-    match &version.kind {
-        TokenKind::Number(value) if value == "2" => Ok(true),
-        TokenKind::Number(value) => Err(ParseError::new(
-            format!("unsupported SenSys language version `{value}`"),
-            version.span,
-        )),
-        _ => Err(ParseError::new(
-            "expected SenSys language version",
-            version.span,
-        )),
-    }
 }
 
 struct Parser {
@@ -56,12 +23,35 @@ impl Parser {
         }
     }
 
-    fn parse_program(&mut self) -> Result<ProgramAst, ParseError> {
-        let start = self.expect_word("SENSYS")?.span;
-        let version = self.advance().clone();
-        if !matches!(&version.kind, TokenKind::Number(v) if v == "2") {
-            return Err(ParseError::new("expected `2` after `SENSYS`", version.span));
+    /// `SENSYS <version>`: the keyword must be uppercase and the version supported.
+    fn parse_header(&mut self) -> Result<SourceSpan, ParseError> {
+        let first = self.advance().clone();
+        match &first.kind {
+            TokenKind::Ident(word) if word == "SENSYS" => {}
+            TokenKind::Ident(word) if word.eq_ignore_ascii_case("SENSYS") => {
+                return Err(ParseError::new(
+                    "keyword must be uppercase `SENSYS`",
+                    first.span,
+                ))
+            }
+            _ => return Err(ParseError::new("expected `SENSYS 1` header", first.span)),
         }
+        let version = self.advance().clone();
+        match &version.kind {
+            TokenKind::Number(value) if value == "1" => Ok(first.span),
+            TokenKind::Number(value) => Err(ParseError::new(
+                format!("unsupported SenSys language version `{value}`"),
+                version.span,
+            )),
+            _ => Err(ParseError::new(
+                "expected SenSys language version",
+                version.span,
+            )),
+        }
+    }
+
+    fn parse_program(&mut self) -> Result<ProgramAst, ParseError> {
+        let start = self.parse_header()?;
         let mut tools = Vec::new();
         let mut env = None;
         let mut agents = None;
@@ -664,7 +654,7 @@ impl Parser {
                 Ok(self.expr(kind, join(token.span, self.previous_span())))
             }
             TokenKind::True | TokenKind::False | TokenKind::Null => Err(ParseError::new(
-                "V2 literals must be uppercase: TRUE, FALSE, or NULL",
+                "literals must be uppercase: TRUE, FALSE, or NULL",
                 token.span,
             )),
             TokenKind::LParen => {
@@ -1009,14 +999,14 @@ mod tests {
 
     #[test]
     fn parses_expression_precedence_and_trigger_filter() {
-        let source = r#"SENSYS 2
+        let source = r#"SENSYS 1
         TOOL pay { ARGS { amount: number } RESULT {} }
         POLICY p {
           WHEN pay.PROPOSED WHERE event.args.amount > 10
           REQUIRE event.args.amount + 2 * 3 <= 100
           ON PASS ALLOW ON FAIL BLOCK
         }"#;
-        let ast = parse_sensys_v2(source).unwrap();
+        let ast = parse_sensys(source).unwrap();
         assert_eq!(ast.policies[0].trigger.filters.len(), 1);
         assert_eq!(ast.policies[0].requirements.len(), 1);
     }

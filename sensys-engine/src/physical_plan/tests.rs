@@ -3,7 +3,7 @@ use super::{
     planner::{PhysicalPlanningError, PhysicalPlanningResult, PlanningMode},
 };
 use crate::logical_plan::{ir::*, planner::build_logical_plan};
-use crate::{compile_sensys_v2_source, LoweringContext};
+use crate::{compile_sensys_source, LoweringContext};
 use proptest::prelude::*;
 
 fn build_physical_plan(
@@ -32,7 +32,7 @@ fn validate_physical_plan(
 }
 
 fn logical(body: &str) -> LogicalProgramPlan {
-    let ir = compile_sensys_v2_source(&format!(r#"SENSYS 2
+    let ir = compile_sensys_source(&format!(r#"SENSYS 1
 TOOL observe {{ ARGS {{ customer: string amount: number note: number? }} RESULT {{ ok: boolean }} }}
 TOOL pay {{ ARGS {{ customer: string amount: number }} RESULT {{}} }}
 ENV {{ limit: number }}

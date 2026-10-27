@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct SemanticErrorV2 {
+pub struct SemanticError {
     pub message: String,
     pub span: SourceSpan,
 }
 
-impl SemanticErrorV2 {
+impl SemanticError {
     fn new(message: impl Into<String>, span: SourceSpan) -> Self {
         Self {
             message: message.into(),
@@ -18,12 +18,12 @@ impl SemanticErrorV2 {
         }
     }
 }
-impl fmt::Display for SemanticErrorV2 {
+impl fmt::Display for SemanticError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} at {:?}", self.message, self.span)
     }
 }
-impl std::error::Error for SemanticErrorV2 {}
+impl std::error::Error for SemanticError {}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SemanticType {
@@ -40,19 +40,19 @@ pub enum SemanticType {
 }
 
 #[derive(Debug, Clone)]
-pub struct SemanticModelV2 {
+pub struct SemanticModel {
     pub expression_types: HashMap<NodeId, SemanticType>,
     pub path_roots: HashMap<NodeId, PathRootIr>,
     pub binding_types: BTreeMap<(String, String), SemanticType>,
 }
 
 #[derive(Debug, Clone)]
-pub struct ValidatedProgramV2 {
+pub struct ValidatedProgram {
     pub ast: ProgramAst,
-    pub model: SemanticModelV2,
+    pub model: SemanticModel,
 }
 
-pub fn validate_sensys_v2(ast: ProgramAst) -> Result<ValidatedProgramV2, SemanticErrorV2> {
+pub fn validate_sensys(ast: ProgramAst) -> Result<ValidatedProgram, SemanticError> {
     Analyzer::new(&ast)?.validate(ast)
 }
 
@@ -79,11 +79,11 @@ struct Scope {
 }
 
 impl Analyzer {
-    fn new(ast: &ProgramAst) -> Result<Self, SemanticErrorV2> {
+    fn new(ast: &ProgramAst) -> Result<Self, SemanticError> {
         let mut tools = BTreeMap::new();
         for tool in &ast.tools {
             if tools.contains_key(&tool.name) {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     format!("duplicate tool `{}`", tool.name),
                     tool.span,
                 ));
@@ -100,7 +100,7 @@ impl Analyzer {
             let mut seen = BTreeSet::new();
             for id in &agents.agent_ids {
                 if !seen.insert(id) {
-                    return Err(SemanticErrorV2::new(
+                    return Err(SemanticError::new(
                         format!("duplicate agent `{id}`"),
                         agents.span,
                     ));
@@ -110,7 +110,7 @@ impl Analyzer {
         let mut ids = BTreeSet::new();
         for p in &ast.policies {
             if !ids.insert(&p.id) {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     format!("duplicate policy `{}`", p.id),
                     p.span,
                 ));
@@ -125,14 +125,14 @@ impl Analyzer {
         })
     }
 
-    fn validate(mut self, ast: ProgramAst) -> Result<ValidatedProgramV2, SemanticErrorV2> {
+    fn validate(mut self, ast: ProgramAst) -> Result<ValidatedProgram, SemanticError> {
         self.validate_defaults(&ast)?;
         for policy in &ast.policies {
             self.validate_policy(policy)?;
         }
-        Ok(ValidatedProgramV2 {
+        Ok(ValidatedProgram {
             ast,
-            model: SemanticModelV2 {
+            model: SemanticModel {
                 expression_types: self.expression_types,
                 path_roots: self.path_roots,
                 binding_types: self.binding_types,
@@ -140,12 +140,12 @@ impl Analyzer {
         })
     }
 
-    fn validate_defaults(&mut self, ast: &ProgramAst) -> Result<(), SemanticErrorV2> {
+    fn validate_defaults(&mut self, ast: &ProgramAst) -> Result<(), SemanticError> {
         let Some(env) = &ast.env else { return Ok(()) };
         for field in &env.fields {
             if let Some(default) = &field.default {
                 if !is_constant(default) {
-                    return Err(SemanticErrorV2::new(
+                    return Err(SemanticError::new(
                         "ENV defaults must be constant expressions",
                         default.span,
                     ));
@@ -160,13 +160,13 @@ impl Analyzer {
         Ok(())
     }
 
-    fn validate_policy(&mut self, policy: &PolicyAst) -> Result<(), SemanticErrorV2> {
+    fn validate_policy(&mut self, policy: &PolicyAst) -> Result<(), SemanticError> {
         let tool = self
             .tools
             .get(&policy.trigger.tool)
             .cloned()
             .ok_or_else(|| {
-                SemanticErrorV2::new(
+                SemanticError::new(
                     format!("unknown trigger tool `{}`", policy.trigger.tool),
                     policy.trigger.span,
                 )
@@ -181,13 +181,13 @@ impl Analyzer {
         let mut seen = BTreeSet::new();
         for binding in &policy.bindings {
             if matches!(binding.name.as_str(), "event" | "env") {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     format!("binding name `{}` is reserved", binding.name),
                     binding.span,
                 ));
             }
             if !seen.insert(binding.name.clone()) {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     format!("duplicate binding `{}`", binding.name),
                     binding.span,
                 ));
@@ -207,7 +207,7 @@ impl Analyzer {
         &mut self,
         query: &QueryAst,
         outer: &mut Scope,
-    ) -> Result<SemanticType, SemanticErrorV2> {
+    ) -> Result<SemanticType, SemanticError> {
         let mut scope = Scope {
             event: outer.event.clone(),
             bindings: outer.bindings.clone(),
@@ -215,7 +215,7 @@ impl Analyzer {
         };
         let (primary_type, primary_raw) = self.relation_type(&query.from, outer)?;
         if outer.bindings.contains_key(&query.from.alias) {
-            return Err(SemanticErrorV2::new(
+            return Err(SemanticError::new(
                 format!(
                     "query alias `{}` conflicts with visible binding `{}`",
                     query.from.alias, query.from.alias
@@ -229,7 +229,7 @@ impl Analyzer {
         let mut aliases = BTreeSet::from([query.from.alias.clone()]);
         for join in &query.joins {
             if outer.bindings.contains_key(&join.relation.alias) {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     format!(
                         "query alias `{}` conflicts with visible binding `{}`",
                         join.relation.alias, join.relation.alias
@@ -238,7 +238,7 @@ impl Analyzer {
                 ));
             }
             if !aliases.insert(join.relation.alias.clone()) {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     format!("duplicate query alias `{}`", join.relation.alias),
                     join.relation.span,
                 ));
@@ -253,7 +253,7 @@ impl Analyzer {
             self.expect_bool(filter, &mut scope, false)?;
         }
         if query.temporal.is_some() && raw_count == 0 {
-            return Err(SemanticErrorV2::new(
+            return Err(SemanticError::new(
                 "temporal scope requires at least one raw tool-event stream",
                 query.span,
             ));
@@ -261,7 +261,7 @@ impl Analyzer {
         self.validate_temporal(query.temporal.as_ref(), raw_count > 0, &mut scope)?;
         for group in &query.group_by {
             if contains_aggregate(group) {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     "GROUP BY cannot contain aggregates",
                     group.span,
                 ));
@@ -271,7 +271,7 @@ impl Analyzer {
         for order in &query.order_by {
             let ty = self.expr(&order.expr, &mut scope, true, false)?;
             if !orderable(&ty) {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     "ORDER BY expression is not orderable",
                     order.span,
                 ));
@@ -285,27 +285,27 @@ impl Analyzer {
             || query.having.as_ref().is_some_and(contains_aggregate);
         match query.select.mode {
             SelectModeAst::Scalar if !has_aggregate || !query.group_by.is_empty() => {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     "bare SELECT requires a global aggregate without GROUP BY",
                     query.select.span,
                 ))
             }
             SelectModeAst::Latest => {
                 if !primary_raw {
-                    return Err(SemanticErrorV2::new(
+                    return Err(SemanticError::new(
                         "LATEST requires a raw primary FROM stream",
                         query.select.span,
                     ));
                 }
                 if !query.group_by.is_empty() || has_aggregate || !query.order_by.is_empty() {
-                    return Err(SemanticErrorV2::new(
+                    return Err(SemanticError::new(
                         "LATEST cannot be grouped, aggregated, or combined with ORDER BY",
                         query.select.span,
                     ));
                 }
             }
             SelectModeAst::Distinct if has_aggregate || !query.group_by.is_empty() => {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     "DISTINCT cannot be grouped or aggregated",
                     query.select.span,
                 ))
@@ -313,14 +313,14 @@ impl Analyzer {
             _ => {}
         }
         if query.having.is_some() && !has_aggregate && query.group_by.is_empty() {
-            return Err(SemanticErrorV2::new(
+            return Err(SemanticError::new(
                 "HAVING requires aggregation or GROUP BY",
                 query.span,
             ));
         }
         if has_aggregate && query.group_by.is_empty() && query.select.mode != SelectModeAst::Scalar
         {
-            return Err(SemanticErrorV2::new(
+            return Err(SemanticError::new(
                 "a global aggregate requires bare SELECT",
                 query.select.span,
             ));
@@ -328,7 +328,7 @@ impl Analyzer {
         if !query.group_by.is_empty()
             && !matches!(query.select.mode, SelectModeAst::All | SelectModeAst::First)
         {
-            return Err(SemanticErrorV2::new(
+            return Err(SemanticError::new(
                 "grouped queries require SELECT ALL or SELECT FIRST",
                 query.select.span,
             ));
@@ -348,7 +348,7 @@ impl Analyzer {
                 collect_free_paths(&order.expr, false, &mut free);
             }
             if !free.is_subset(&grouped) {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     "non-aggregate grouped expressions must be declared in GROUP BY",
                     query.select.span,
                 ));
@@ -368,30 +368,30 @@ impl Analyzer {
         &self,
         relation: &RelationAst,
         outer: &Scope,
-    ) -> Result<(SemanticType, bool), SemanticErrorV2> {
+    ) -> Result<(SemanticType, bool), SemanticError> {
         match &relation.source {
             RelationSourceAst::ToolStream { tool, status } => {
                 if *status == HistoricalStatusAst::Proposed {
-                    return Err(SemanticErrorV2::new(
+                    return Err(SemanticError::new(
                         "historical queries cannot read PROPOSED events; use `event`",
                         relation.span,
                     ));
                 }
                 let tool_ty = self.tools.get(tool).ok_or_else(|| {
-                    SemanticErrorV2::new(format!("unknown tool `{tool}`"), relation.span)
+                    SemanticError::new(format!("unknown tool `{tool}`"), relation.span)
                 })?;
                 Ok((event_type(tool_ty, *status), true))
             }
             RelationSourceAst::Binding { name } => {
                 let ty = outer.bindings.get(name).ok_or_else(|| {
-                    SemanticErrorV2::new(
+                    SemanticError::new(
                         format!("unknown or forward binding `{name}`"),
                         relation.span,
                     )
                 })?;
                 match base(ty) {
                     SemanticType::Array(item) => Ok(((**item).clone(), false)),
-                    _ => Err(SemanticErrorV2::new(
+                    _ => Err(SemanticError::new(
                         format!("binding `{name}` is not relation-valued"),
                         relation.span,
                     )),
@@ -405,19 +405,19 @@ impl Analyzer {
         temporal: Option<&TemporalScopeAst>,
         applies_to_raw_stream: bool,
         scope: &mut Scope,
-    ) -> Result<(), SemanticErrorV2> {
+    ) -> Result<(), SemanticError> {
         let Some(temporal) = temporal else {
             return Ok(());
         };
         if !applies_to_raw_stream {
-            return Err(SemanticErrorV2::new(
+            return Err(SemanticError::new(
                 "a source-level temporal scope requires a raw tool-event stream",
                 temporal.span(),
             ));
         }
         if let TemporalScopeAst::Before { anchor, .. } = temporal {
             if !is_event_step(anchor) {
-                return Err(SemanticErrorV2::new(
+                return Err(SemanticError::new(
                     "BEFORE anchor must be exactly `event.step`",
                     anchor.span,
                 ));
@@ -432,7 +432,7 @@ impl Analyzer {
         expr: &ExprAst,
         scope: &mut Scope,
         aggregates: bool,
-    ) -> Result<(), SemanticErrorV2> {
+    ) -> Result<(), SemanticError> {
         let ty = self.expr(expr, scope, aggregates, false)?;
         if !matches!(base(&ty), SemanticType::Boolean | SemanticType::Any) {
             return Err(type_error(&SemanticType::Boolean, &ty, expr.span));
@@ -446,7 +446,7 @@ impl Analyzer {
         scope: &mut Scope,
         aggregates: bool,
         inside_aggregate: bool,
-    ) -> Result<SemanticType, SemanticErrorV2> {
+    ) -> Result<SemanticType, SemanticError> {
         let ty = match &expr.kind {
             ExprKindAst::Literal(v) => match v {
                 LiteralAst::String(_) => SemanticType::String,
@@ -474,7 +474,7 @@ impl Analyzer {
                 let mut map = BTreeMap::new();
                 for (name, value) in fields {
                     if map.contains_key(name) {
-                        return Err(SemanticErrorV2::new(
+                        return Err(SemanticError::new(
                             format!("duplicate record field `{name}`"),
                             value.span,
                         ));
@@ -507,13 +507,13 @@ impl Analyzer {
             }
             ExprKindAst::Aggregate { function, argument } => {
                 if !aggregates {
-                    return Err(SemanticErrorV2::new(
+                    return Err(SemanticError::new(
                         "aggregate is not allowed in this expression",
                         expr.span,
                     ));
                 }
                 if inside_aggregate {
-                    return Err(SemanticErrorV2::new(
+                    return Err(SemanticError::new(
                         "nested aggregates are not allowed",
                         expr.span,
                     ));
@@ -521,13 +521,13 @@ impl Analyzer {
                 match function {
                     AggregateAst::Count => {
                         if argument.is_some() {
-                            return Err(SemanticErrorV2::new("COUNT takes no argument", expr.span));
+                            return Err(SemanticError::new("COUNT takes no argument", expr.span));
                         }
                         SemanticType::Number
                     }
                     AggregateAst::Sum => {
                         let arg = argument.as_ref().ok_or_else(|| {
-                            SemanticErrorV2::new("SUM requires an argument", expr.span)
+                            SemanticError::new("SUM requires an argument", expr.span)
                         })?;
                         let t = self.expr(arg, scope, false, true)?;
                         require(&t, &SemanticType::Number, arg.span)?;
@@ -535,7 +535,7 @@ impl Analyzer {
                     }
                     AggregateAst::Min | AggregateAst::Max => {
                         let arg = argument.as_ref().ok_or_else(|| {
-                            SemanticErrorV2::new("MIN/MAX require an argument", expr.span)
+                            SemanticError::new("MIN/MAX require an argument", expr.span)
                         })?;
                         let t = self.expr(arg, scope, false, true)?;
                         require(&t, &SemanticType::Number, arg.span)?;
@@ -553,7 +553,7 @@ impl Analyzer {
                 let item = match base(&collection_ty) {
                     SemanticType::Array(item) => (**item).clone(),
                     _ => {
-                        return Err(SemanticErrorV2::new(
+                        return Err(SemanticError::new(
                             "collection quantifier requires an array",
                             collection.span,
                         ))
@@ -565,7 +565,7 @@ impl Analyzer {
                     || scope.aliases.contains_key(variable)
                     || scope.bindings.contains_key(variable)
                 {
-                    return Err(SemanticErrorV2::new(
+                    return Err(SemanticError::new(
                         format!("quantifier variable `{variable}` shadows an existing name"),
                         expr.span,
                     ));
@@ -586,16 +586,16 @@ impl Analyzer {
         parts: &[String],
         scope: &Scope,
         span: SourceSpan,
-    ) -> Result<SemanticType, SemanticErrorV2> {
+    ) -> Result<SemanticType, SemanticError> {
         let Some(root) = parts.first() else {
-            return Err(SemanticErrorV2::new("empty path", span));
+            return Err(SemanticError::new("empty path", span));
         };
         let (mut ty, root_ir) = if root == "event" {
             (
                 scope
                     .event
                     .clone()
-                    .ok_or_else(|| SemanticErrorV2::new("`event` is unavailable", span))?,
+                    .ok_or_else(|| SemanticError::new("`event` is unavailable", span))?,
                 PathRootIr::Event,
             )
         } else if root == "env" {
@@ -607,7 +607,7 @@ impl Analyzer {
         } else if let Some(t) = scope.variables.get(root) {
             (t.clone(), PathRootIr::Variable(root.clone()))
         } else {
-            return Err(SemanticErrorV2::new(
+            return Err(SemanticError::new(
                 format!("unknown path root `{root}`"),
                 span,
             ));
@@ -617,11 +617,11 @@ impl Analyzer {
             let current = base(&ty);
             ty = match current {
                 SemanticType::Object(fields) => fields.get(segment).cloned().ok_or_else(|| {
-                    SemanticErrorV2::new(format!("unknown field `{segment}`"), span)
+                    SemanticError::new(format!("unknown field `{segment}`"), span)
                 })?,
                 SemanticType::Any => SemanticType::Any,
                 _ => {
-                    return Err(SemanticErrorV2::new(
+                    return Err(SemanticError::new(
                         format!("cannot access `{segment}` on {}", display_type(current)),
                         span,
                     ))
@@ -636,11 +636,11 @@ impl Analyzer {
     }
 }
 
-fn fields_type(fields: &[FieldDeclAst]) -> Result<SemanticType, SemanticErrorV2> {
+fn fields_type(fields: &[FieldDeclAst]) -> Result<SemanticType, SemanticError> {
     let mut map = BTreeMap::new();
     for field in fields {
         if map.contains_key(&field.name) {
-            return Err(SemanticErrorV2::new(
+            return Err(SemanticError::new(
                 format!("duplicate field `{}`", field.name),
                 field.span,
             ));
@@ -653,7 +653,7 @@ fn fields_type(fields: &[FieldDeclAst]) -> Result<SemanticType, SemanticErrorV2>
     }
     Ok(SemanticType::Object(map))
 }
-fn type_from_ast(ty: &TypeAst) -> Result<SemanticType, SemanticErrorV2> {
+fn type_from_ast(ty: &TypeAst) -> Result<SemanticType, SemanticError> {
     Ok(match ty {
         TypeAst::String(_) => SemanticType::String,
         TypeAst::Number(_) => SemanticType::Number,
@@ -707,15 +707,15 @@ fn require(
     actual: &SemanticType,
     expected: &SemanticType,
     span: SourceSpan,
-) -> Result<(), SemanticErrorV2> {
+) -> Result<(), SemanticError> {
     if compatible(actual, expected) {
         Ok(())
     } else {
         Err(type_error(expected, actual, span))
     }
 }
-fn type_error(expected: &SemanticType, actual: &SemanticType, span: SourceSpan) -> SemanticErrorV2 {
-    SemanticErrorV2::new(
+fn type_error(expected: &SemanticType, actual: &SemanticType, span: SourceSpan) -> SemanticError {
+    SemanticError::new(
         format!(
             "expected {}, got {}",
             display_type(expected),
@@ -753,7 +753,7 @@ fn binary_type(
     l: &SemanticType,
     r: &SemanticType,
     span: SourceSpan,
-) -> Result<SemanticType, SemanticErrorV2> {
+) -> Result<SemanticType, SemanticError> {
     use BinaryOpAst::*;
     match op {
         And | Or => {
@@ -775,7 +775,7 @@ fn binary_type(
             if compatible(l, r) && orderable(l) {
                 Ok(SemanticType::Boolean)
             } else {
-                Err(SemanticErrorV2::new(
+                Err(SemanticError::new(
                     "ordering requires compatible ordered values",
                     span,
                 ))
@@ -783,7 +783,7 @@ fn binary_type(
         }
         In | NotIn => match base(r) {
             SemanticType::Array(item) if compatible(l, item) => Ok(SemanticType::Boolean),
-            _ => Err(SemanticErrorV2::new(
+            _ => Err(SemanticError::new(
                 "IN requires a compatible array on the right",
                 span,
             )),
@@ -793,14 +793,14 @@ fn binary_type(
             (SemanticType::Timestamp, SemanticType::Duration)
             | (SemanticType::Duration, SemanticType::Timestamp) => Ok(SemanticType::Timestamp),
             (SemanticType::Duration, SemanticType::Duration) => Ok(SemanticType::Duration),
-            _ => Err(SemanticErrorV2::new("invalid operands for +", span)),
+            _ => Err(SemanticError::new("invalid operands for +", span)),
         },
         Subtract => match (base(l), base(r)) {
             (SemanticType::Number, SemanticType::Number) => Ok(SemanticType::Number),
             (SemanticType::Timestamp, SemanticType::Timestamp) => Ok(SemanticType::Duration),
             (SemanticType::Timestamp, SemanticType::Duration) => Ok(SemanticType::Timestamp),
             (SemanticType::Duration, SemanticType::Duration) => Ok(SemanticType::Duration),
-            _ => Err(SemanticErrorV2::new("invalid operands for -", span)),
+            _ => Err(SemanticError::new("invalid operands for -", span)),
         },
         Multiply | Divide => {
             require(l, &SemanticType::Number, span)?;
