@@ -10,12 +10,12 @@ Run it locally after the normal suite passes:
 ```bash
 cargo install cargo-mutants
 cd sensys-engine
-cargo mutants --file src/semantic.rs --file src/lower.rs --file src/parser.rs --file src/artifact.rs
+cargo mutants --file src/frontend/semantic.rs --file src/frontend/lower.rs --file src/frontend/parser.rs --file src/artifact.rs
 ```
 
 Useful mutants this suite should catch:
 
-- changing `exists` to `none`
+- changing `EXISTS` to `NOT EXISTS`
 - changing `eq` to `neq`
 - changing `gt` to `gte`
 - dropping semantic path validation

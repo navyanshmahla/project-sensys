@@ -1,4 +1,4 @@
-SENSYS 2
+SENSYS 1
 
 TOOL risk_signal {
   ARGS { customer: string amount: number divisor: number note: number? }

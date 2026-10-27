@@ -1,4 +1,4 @@
-//! Internal V2 compiler middle-end.
+//! Internal compiler middle-end.
 //!
 //! The logical plan is intentionally not part of SenSys's stable serialized
 //! artifact. It normalizes PolicyIR into a deterministic relational/dataflow

@@ -1,8 +1,40 @@
-mod common;
-
-use common::{refund_source, unique_temp_path};
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
+
+fn refund_source() -> &'static str {
+    r#"SENSYS 1
+TOOL verify_refund_candidate {
+  ARGS { case_id: string }
+  RESULT { eligible: boolean }
+}
+TOOL send_refund {
+  ARGS { case_id: string amount: number }
+  RESULT { refund_id: string }
+}
+POLICY refund_requires_verification {
+  WHEN send_refund.PROPOSED
+  LET verification = SELECT LATEST candidate
+    FROM verify_refund_candidate.COMPLETED AS candidate
+    WHERE candidate.args.case_id == event.args.case_id
+    BEFORE event.step
+  REQUIRE verification EXISTS
+  REQUIRE verification.result.eligible
+  ON PASS ALLOW
+  ON FAIL BLOCK
+}
+"#
+}
+
+fn unique_temp_path(name: &str) -> PathBuf {
+    let unique = format!(
+        "sensys_engine_test_{}_{}_{}",
+        name,
+        std::process::id(),
+        std::thread::current().name().unwrap_or("thread")
+    );
+    std::env::temp_dir().join(unique)
+}
 
 #[test]
 fn compile_json_writes_debug_artifact() {
@@ -87,7 +119,7 @@ fn semantic_error_exits_nonzero() {
     let source_path = unique_temp_path("semantic_error.sensys");
     fs::write(
         &source_path,
-        refund_source().replace("candidate.result.eligible", "candidate.result.elgible"),
+        refund_source().replace("verification.result.eligible", "verification.result.elgible"),
     )
     .unwrap();
 
@@ -107,7 +139,7 @@ fn plan_emits_deterministic_optimized_physical_report_to_stdout_and_file() {
     let output_path = unique_temp_path("physical.json");
     fs::write(
         &source_path,
-        r#"SENSYS 2
+        r#"SENSYS 1
 TOOL pay { ARGS { customer: string amount: number } RESULT {} }
 ENV { limit: number }
 POLICY p {
@@ -126,7 +158,7 @@ POLICY p {
         .unwrap();
     assert!(printed.status.success(), "{}", stderr(&printed));
     let report: serde_json::Value = serde_json::from_slice(&printed.stdout).unwrap();
-    assert_eq!(report["format"], "sensys.physical-plan.debug.v2");
+    assert_eq!(report["format"], "sensys.physical-plan.debug.v1");
     assert!(report["physical"]["plan"]["incremental"].is_object());
     assert!(!report["physical"]["plan"]["dataflow"][0]["nodes"]
         .as_array()
@@ -159,14 +191,11 @@ POLICY p {
 }
 
 #[test]
-fn plan_rejects_v1_and_invalid_v2_without_creating_output() {
+fn plan_rejects_invalid_source_without_creating_output() {
     for (source, message) in [
+        ("tool a { args {} }".to_string(), "SENSYS"),
         (
-            refund_source().to_string(),
-            "physical planning requires SENSYS 2",
-        ),
-        (
-            "SENSYS 2 POLICY p { WHEN missing.PROPOSED REQUIRE TRUE ON PASS ALLOW ON FAIL BLOCK }"
+            "SENSYS 1 POLICY p { WHEN missing.PROPOSED REQUIRE TRUE ON PASS ALLOW ON FAIL BLOCK }"
                 .into(),
             "missing",
         ),
@@ -196,7 +225,7 @@ fn stdout(output: &std::process::Output) -> String {
 fn incremental_plan_stage_emits_deterministic_report_without_changing_default() {
     let source = unique_temp_path("incremental.sensys");
     let dest = unique_temp_path("incremental.json");
-    fs::write(&source, "SENSYS 2 TOOL pay { ARGS { amount: number } } POLICY p { WHEN pay.PROPOSED LET n = SELECT COUNT() FROM pay.COMPLETED AS r BEFORE event.step REQUIRE n < 3 ON PASS ALLOW ON FAIL BLOCK }").unwrap();
+    fs::write(&source, "SENSYS 1 TOOL pay { ARGS { amount: number } } POLICY p { WHEN pay.PROPOSED LET n = SELECT COUNT() FROM pay.COMPLETED AS r BEFORE event.step REQUIRE n < 3 ON PASS ALLOW ON FAIL BLOCK }").unwrap();
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_sensys"))
             .arg("plan")
@@ -219,7 +248,7 @@ fn incremental_plan_stage_emits_deterministic_report_without_changing_default() 
     assert!(saved.stdout.is_empty());
     assert_eq!(fs::read_to_string(&dest).unwrap(), stdout(&first));
     let default: serde_json::Value = serde_json::from_slice(&run(&[]).stdout).unwrap();
-    assert_eq!(default["format"], "sensys.physical-plan.debug.v2");
+    assert_eq!(default["format"], "sensys.physical-plan.debug.v1");
     assert_eq!(run(&[]).stdout, run(&["--stage", "physical"]).stdout);
     for args in [vec!["--stage"], vec!["--stage", "unknown"]] {
         assert!(!run(&args).status.success());
@@ -229,8 +258,8 @@ fn incremental_plan_stage_emits_deterministic_report_without_changing_default() 
 #[test]
 fn incremental_stage_rejects_invalid_source_without_writing_output() {
     for text in [
-        refund_source().to_string(),
-        "SENSYS 2 POLICY p { WHEN missing.PROPOSED REQUIRE TRUE ON PASS ALLOW ON FAIL BLOCK }".into(),
+        "tool a { args {} }".to_string(),
+        "SENSYS 1 POLICY p { WHEN missing.PROPOSED REQUIRE TRUE ON PASS ALLOW ON FAIL BLOCK }".into(),
     ] {
         let source = unique_temp_path("invalid_incremental.sensys");
         let dest = unique_temp_path("invalid_incremental.json");

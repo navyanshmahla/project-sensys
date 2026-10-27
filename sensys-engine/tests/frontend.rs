@@ -2,15 +2,15 @@ use sensys_engine::policy_ir::{
     ExprIr, LiteralIr, RelationSourceIr, SelectModeIr, TemporalScopeIr, TypeIr,
 };
 use sensys_engine::{
-    compile_sensys_source_auto, compile_sensys_v2_source, is_sensys_v2_source, to_canonical_cbor,
-    to_debug_json, CompiledSenSysArtifact, LoweringContext,
+    compile_sensys_source, to_canonical_cbor, to_debug_json,
+    CompileError, CompiledPolicyProgramIr, LoweringContext,
 };
 use proptest::prelude::*;
 use std::{fs, process::Command};
 
 fn ctx() -> LoweringContext {
     LoweringContext {
-        policy_bundle_id: "refund_v2".into(),
+        policy_bundle_id: "refund".into(),
         version: "0.2.0".into(),
         environment_id: "support".into(),
     }
@@ -18,7 +18,7 @@ fn ctx() -> LoweringContext {
 
 fn source() -> &'static str {
     r#"
-SENSYS 2
+SENSYS 1
 TOOL get_payment {
   ARGS { payment_id: string }
   RESULT { amount: number currency: string }
@@ -64,9 +64,9 @@ POLICY refund_limit {
 }
 
 #[test]
-fn compiles_complete_v2_contract() {
-    let artifact = compile_sensys_v2_source(source(), ctx()).unwrap();
-    assert_eq!(artifact.ir_version, 2);
+fn compiles_complete_contract() {
+    let artifact = compile_sensys_source(source(), ctx()).unwrap();
+    assert_eq!(artifact.ir_version, 1);
     assert_eq!(artifact.bundle.policies.len(), 1);
     assert_eq!(artifact.bundle.policies[0].bindings.len(), 2);
     assert_eq!(
@@ -92,23 +92,22 @@ fn compiles_complete_v2_contract() {
 }
 
 #[test]
-fn auto_dispatches_v2_and_serializes_both_formats() {
-    let artifact = compile_sensys_source_auto(source(), ctx()).unwrap();
-    assert!(matches!(artifact, CompiledSenSysArtifact::V2(_)));
+fn serializes_both_formats() {
+    let artifact = compile_sensys_source(source(), ctx()).unwrap();
     let json = to_debug_json(&artifact).unwrap();
     assert!(String::from_utf8(json)
         .unwrap()
-        .contains("\"ir_version\": 2"));
+        .contains("\"ir_version\": 1"));
     let a = to_canonical_cbor(&artifact).unwrap();
     let b = to_canonical_cbor(&artifact).unwrap();
     assert_eq!(a, b);
-    let decoded: CompiledSenSysArtifact = cbor2::de::from_slice(&a).unwrap();
+    let decoded: CompiledPolicyProgramIr = cbor2::de::from_slice(&a).unwrap();
     assert_eq!(decoded, artifact);
 }
 
 #[test]
 fn supports_join_group_and_relation_binding() {
-    let src = r#"SENSYS 2
+    let src = r#"SENSYS 1
       TOOL verify { ARGS { case_id: string } RESULT { approved: boolean } }
       TOOL pay { ARGS { case_id: string amount: number } RESULT {} }
       POLICY p {
@@ -121,7 +120,7 @@ fn supports_join_group_and_relation_binding() {
         REQUIRE ALL(x IN approved, x.amount <= event.args.amount)
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    let artifact = compile_sensys_v2_source(src, ctx()).unwrap();
+    let artifact = compile_sensys_source(src, ctx()).unwrap();
     let second = &artifact.bundle.policies[0].bindings[1];
     assert!(matches!(
         second.query.from.source,
@@ -133,12 +132,12 @@ fn supports_join_group_and_relation_binding() {
 #[test]
 fn rejects_proposed_history_and_forward_bindings() {
     let proposed = source().replace("get_payment.COMPLETED", "get_payment.PROPOSED");
-    assert!(compile_sensys_v2_source(&proposed, ctx())
+    assert!(compile_sensys_source(&proposed, ctx())
         .unwrap_err()
         .to_string()
         .contains("cannot read PROPOSED"));
     let forward = source().replace("FROM get_payment.COMPLETED AS p", "FROM later AS p");
-    assert!(compile_sensys_v2_source(&forward, ctx())
+    assert!(compile_sensys_source(&forward, ctx())
         .unwrap_err()
         .to_string()
         .contains("unknown or forward binding"));
@@ -146,7 +145,7 @@ fn rejects_proposed_history_and_forward_bindings() {
 
 #[test]
 fn rejects_binding_only_temporal_scope_and_type_errors() {
-    let src = r#"SENSYS 2
+    let src = r#"SENSYS 1
       TOOL pay { ARGS { amount: number } RESULT {} }
       POLICY p {
         WHEN pay.PROPOSED
@@ -155,13 +154,13 @@ fn rejects_binding_only_temporal_scope_and_type_errors() {
         REQUIRE event.args.amount == "wrong"
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    let err = compile_sensys_v2_source(src, ctx()).unwrap_err().to_string();
+    let err = compile_sensys_source(src, ctx()).unwrap_err().to_string();
     assert!(err.contains("temporal scope requires"));
 }
 
 #[test]
 fn supports_grouping_and_temporal_algebra() {
-    let src = r#"SENSYS 2
+    let src = r#"SENSYS 1
       TOOL refund { ARGS { customer_id: string amount: number } RESULT {} }
       POLICY p {
         WHEN refund.PROPOSED
@@ -176,7 +175,7 @@ fn supports_grouping_and_temporal_algebra() {
         REQUIRE last NOT EXISTS OR event.metadata.timestamp - last.metadata.timestamp >= 15m
         ON PASS ALLOW ON FAIL BLOCK ON MISSING WARN ON ERROR BLOCK
       }"#;
-    let artifact = compile_sensys_v2_source(src, ctx()).unwrap();
+    let artifact = compile_sensys_source(src, ctx()).unwrap();
     assert_eq!(
         artifact.bundle.policies[0].bindings[0].query.group_by.len(),
         1
@@ -184,8 +183,8 @@ fn supports_grouping_and_temporal_algebra() {
 }
 
 #[test]
-fn cli_compiles_v2_json() {
-    let unique = format!("sensys_v2_{}_contract", std::process::id());
+fn cli_compiles_json() {
+    let unique = format!("sensys_{}_contract", std::process::id());
     let input = std::env::temp_dir().join(format!("{unique}.sensys"));
     let output = std::env::temp_dir().join(format!("{unique}.json"));
     fs::write(&input, source()).unwrap();
@@ -202,26 +201,28 @@ fn cli_compiles_v2_json() {
         String::from_utf8_lossy(&result.stderr)
     );
     let json = fs::read_to_string(&output).unwrap();
-    assert!(json.contains("\"ir_version\": 2"));
+    assert!(json.contains("\"ir_version\": 1"));
     let _ = fs::remove_file(input);
     let _ = fs::remove_file(output);
 }
 
 #[test]
 fn rejects_unknown_explicit_language_version() {
-    let err = is_sensys_v2_source("SENSYS 3").unwrap_err();
+    let CompileError::Parse(err) = compile_sensys_source("SENSYS 3", ctx()).unwrap_err() else {
+        panic!("expected a parse error")
+    };
     assert!(err.message.contains("unsupported"));
 }
 
 #[test]
 fn restricts_before_anchor_and_preserves_per_source_scopes() {
     let invalid = source().replace("BEFORE event.step", "BEFORE p.step");
-    let err = compile_sensys_v2_source(&invalid, ctx())
+    let err = compile_sensys_source(&invalid, ctx())
         .unwrap_err()
         .to_string();
     assert!(err.contains("exactly `event.step`"));
 
-    let scoped = r#"SENSYS 2
+    let scoped = r#"SENSYS 1
       TOOL verify { ARGS { case_id: string } RESULT {} }
       TOOL approve { ARGS { case_id: string } RESULT {} }
       TOOL pay { ARGS { case_id: string } RESULT {} }
@@ -233,7 +234,7 @@ fn restricts_before_anchor_and_preserves_per_source_scopes() {
         REQUIRE matches EXISTS
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    let artifact = compile_sensys_v2_source(scoped, ctx()).unwrap();
+    let artifact = compile_sensys_source(scoped, ctx()).unwrap();
     let query = &artifact.bundle.policies[0].bindings[0].query;
     assert!(query.from.temporal.is_some());
     assert!(query.joins[0].relation.temporal.is_some());
@@ -242,7 +243,7 @@ fn restricts_before_anchor_and_preserves_per_source_scopes() {
 
 #[test]
 fn allows_null_equality_but_rejects_visible_name_shadowing() {
-    let nullable = r#"SENSYS 2
+    let nullable = r#"SENSYS 1
       TOOL inspect { ARGS { note: string? count: number } RESULT {} }
       POLICY p {
         WHEN inspect.PROPOSED
@@ -250,9 +251,9 @@ fn allows_null_equality_but_rejects_visible_name_shadowing() {
         REQUIRE event.args.count >= 0
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    compile_sensys_v2_source(nullable, ctx()).unwrap();
+    compile_sensys_source(nullable, ctx()).unwrap();
 
-    let shadowing = r#"SENSYS 2
+    let shadowing = r#"SENSYS 1
       TOOL inspect { ARGS {} RESULT {} }
       POLICY p {
         WHEN inspect.PROPOSED
@@ -261,7 +262,7 @@ fn allows_null_equality_but_rejects_visible_name_shadowing() {
         REQUIRE check EXISTS
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    let err = compile_sensys_v2_source(shadowing, ctx())
+    let err = compile_sensys_source(shadowing, ctx())
         .unwrap_err()
         .to_string();
     assert!(err.contains("conflicts with visible binding"));
@@ -270,33 +271,35 @@ fn allows_null_equality_but_rejects_visible_name_shadowing() {
 #[test]
 fn requires_uppercase_keywords_but_allows_lowercase_keyword_like_fields() {
     let lowercase = source().replace("POLICY refund_limit", "policy refund_limit");
-    assert!(compile_sensys_v2_source(&lowercase, ctx()).is_err());
+    assert!(compile_sensys_source(&lowercase, ctx()).is_err());
 
-    let lowercase_header = is_sensys_v2_source("sensys 2").unwrap_err();
+    let CompileError::Parse(lowercase_header) = compile_sensys_source("sensys 1", ctx()).unwrap_err() else {
+        panic!("expected a parse error")
+    };
     assert!(lowercase_header.message.contains("uppercase"));
 
-    let valid = r#"SENSYS 2
+    let valid = r#"SENSYS 1
       TOOL inspect { ARGS { count: number all: boolean } RESULT {} }
       POLICY p {
         WHEN inspect.PROPOSED
         REQUIRE event.args.count > 0 AND event.args.all == TRUE
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    compile_sensys_v2_source(valid, ctx()).unwrap();
+    compile_sensys_source(valid, ctx()).unwrap();
 }
 
 proptest! {
     #[test]
-    fn arbitrary_v2_source_never_panics(body in ".{0,300}") {
-        let source=format!("SENSYS 2\n{body}");
-        let result=std::panic::catch_unwind(||compile_sensys_source_auto(&source,ctx()));
+    fn arbitrary_source_never_panics(body in ".{0,300}") {
+        let source=format!("SENSYS 1\n{body}");
+        let result=std::panic::catch_unwind(||compile_sensys_source(&source,ctx()));
         prop_assert!(result.is_ok());
     }
 }
 
 #[test]
 fn runtime_max_lateness_is_optional_and_lowers_to_nanoseconds() {
-    let without = compile_sensys_v2_source(source(), ctx()).unwrap();
+    let without = compile_sensys_source(source(), ctx()).unwrap();
     assert_eq!(without.runtime.max_lateness, None);
     assert!(!to_canonical_cbor(&without)
         .unwrap()
@@ -306,16 +309,16 @@ fn runtime_max_lateness_is_optional_and_lowers_to_nanoseconds() {
         "EVALUATION_ERROR: BLOCK",
         "EVALUATION_ERROR: BLOCK\n  MAX_LATENESS: 30s",
     );
-    let artifact = compile_sensys_v2_source(&with, ctx()).unwrap();
+    let artifact = compile_sensys_source(&with, ctx()).unwrap();
     assert_eq!(
         artifact.runtime.max_lateness.as_deref(),
         Some("30000000000")
     );
     let duplicate = with.replace("MAX_LATENESS: 30s", "MAX_LATENESS: 30s\n  MAX_LATENESS: 1m");
-    assert!(compile_sensys_v2_source(&duplicate, ctx())
+    assert!(compile_sensys_source(&duplicate, ctx())
         .unwrap_err()
         .to_string()
         .contains("duplicate runtime key"));
     let bad = with.replace("MAX_LATENESS: 30s", "MAX_LATENESS: BLOCK");
-    assert!(compile_sensys_v2_source(&bad, ctx()).is_err());
+    assert!(compile_sensys_source(&bad, ctx()).is_err());
 }

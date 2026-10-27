@@ -132,7 +132,7 @@ fn bound(name: &str, query: QueryIr) -> BindingIr {
 }
 fn program(bindings: Vec<BindingIr>, requirements: Vec<ExprIr>) -> CompiledPolicyProgramIr {
     CompiledPolicyProgramIr {
-        ir_version: 2,
+        ir_version: POLICY_IR_VERSION,
         tool_registry: ["read", "other", "act"]
             .into_iter()
             .map(|name| ToolSchemaIr {
@@ -150,20 +150,20 @@ fn program(bindings: Vec<BindingIr>, requirements: Vec<ExprIr>) -> CompiledPolic
             evaluation_error: DecisionIr::Block,
             max_lateness: None,
         },
-        bundle: PolicyBundleV2Ir {
+        bundle: PolicyBundleIr {
             policy_bundle_id: "test".into(),
             version: "2".into(),
             environment_id: "test".into(),
-            policies: vec![PolicyRuleV2Ir {
+            policies: vec![PolicyRuleIr {
                 policy_id: "p".into(),
                 description: String::new(),
-                trigger: TriggerV2Ir {
+                trigger: TriggerIr {
                     tool: "act".into(),
                     filters: Vec::new(),
                 },
                 bindings,
                 requirements,
-                effects: EffectsV2Ir {
+                effects: EffectsIr {
                     on_pass: DecisionIr::Allow,
                     on_fail: DecisionIr::Warn,
                     on_missing: DecisionIr::RequireHumanApproval,
@@ -1284,53 +1284,75 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
     #[test]
     fn randomized_exact_queries_have_known_results(values in prop::collection::vec(-1000i64..1000, 0..50), window in 0u64..60) {
-        let mut data = input(values.iter().enumerate().map(|(i, n)| event(i as u64, *n)).collect());
-        data.event.step = values.len() as u64;
-        let first = values.len().saturating_sub(window as usize);
-        let expected = &values[first..];
-        for mode in [SelectModeIr::All, SelectModeIr::Distinct, SelectModeIr::First, SelectModeIr::Latest, SelectModeIr::Scalar] {
-            let value = if mode == SelectModeIr::Scalar { aggregate(AggregateIr::Sum, Some(alias("r", &["args", "n"]))) } else { alias("r", &["args", "n"]) };
-            let mut q = query(mode, value);
-            q.temporal = Some(TemporalScopeIr::WithinSteps { steps: window });
-            let oracle = match mode {
-                SelectModeIr::All => Value::Array(expected.iter().map(|n| Value::number(*n)).collect()),
-                SelectModeIr::Distinct => {
-                    let mut unique = Vec::new();
-                    for n in expected { let value = Value::number(*n); if !unique.contains(&value) { unique.push(value); } }
-                    Value::Array(unique)
-                }
-                SelectModeIr::First => expected.first().map(|n| Value::number(*n)).unwrap_or(Value::Missing),
-                SelectModeIr::Latest => expected.last().map(|n| Value::number(*n)).unwrap_or(Value::Missing),
-                SelectModeIr::Scalar => Value::number(expected.iter().sum::<i64>()),
-            };
-            prop_assert_eq!(selected(q, &data), Ok(oracle));
-        }
+        check_exact_queries(&values, window)?;
     }
 
     #[test]
     fn bounded_top_k_matches_known_sorted_prefix(values in prop::collection::vec(-10i64..10, 0..60), count in 0u64..65, descending in any::<bool>()) {
-        let mut q = query(SelectModeIr::All, record(vec![("n", alias("r", &["args", "n"])), ("step", alias("r", &["step"]))]));
-        q.order_by.push(OrderKeyIr { expr: alias("r", &["args", "n"]), direction: if descending { OrderDirectionIr::Desc } else { OrderDirectionIr::Asc } });
-        let p = program(vec![bound("x", q)], vec![demand_all("x")]);
-        let data = input(values.iter().enumerate().map(|(step, n)| event(step as u64, *n)).collect());
-        let mut plan = build_logical_plan(&p).unwrap();
-        let sort = plan.bundle.policies[0].nodes.iter_mut().find(|node| matches!(node.operator, LogicalOperator::Sort { .. })).unwrap();
-        let id = sort.id;
-        if let LogicalOperator::Sort { input, keys } = sort.operator.clone() {
-            sort.operator = LogicalOperator::TopK { input, keys, count };
-        }
-        let mut expected: Vec<_> = values.iter().copied().enumerate().collect();
-        expected.sort_by(|(a_step, a), (b_step, b)| {
-            (if descending { b.cmp(a) } else { a.cmp(b) }).then(a_step.cmp(b_step))
-        });
-        expected.truncate(count as usize);
-        let expected = Value::Array(expected.into_iter().map(|(step, n)| Value::record([
-            ("n", Value::number(n)), ("step", Value::number(step))])).collect());
-        let (actual, metrics) = evaluate_plan_with_metrics(&plan, &data);
-        prop_assert_eq!(&actual.policies[0].binding_values["x"], &Ok(expected));
-        let stats = &metrics[&("p".into(), id.0)];
-        prop_assert_eq!(stats.rows_examined, values.len());
-        prop_assert_eq!(stats.key_evaluations, values.len() * 3);
-        prop_assert_eq!(stats.peak_retained_rows, values.len().min(count as usize));
+        check_bounded_top_k(&values, count, descending)?;
     }
+}
+
+/// Inputs that proptest once shrank failures to, pinned so they run even if
+/// the generators change.
+#[test]
+fn exact_queries_on_an_empty_history_with_a_zero_step_window() {
+    check_exact_queries(&[], 0).unwrap();
+}
+
+#[test]
+fn top_zero_of_an_empty_history() {
+    check_bounded_top_k(&[], 0, false).unwrap();
+}
+
+fn check_exact_queries(values: &[i64], window: u64) -> Result<(), TestCaseError> {
+    let mut data = input(values.iter().enumerate().map(|(i, n)| event(i as u64, *n)).collect());
+    data.event.step = values.len() as u64;
+    let first = values.len().saturating_sub(window as usize);
+    let expected = &values[first..];
+    for mode in [SelectModeIr::All, SelectModeIr::Distinct, SelectModeIr::First, SelectModeIr::Latest, SelectModeIr::Scalar] {
+        let value = if mode == SelectModeIr::Scalar { aggregate(AggregateIr::Sum, Some(alias("r", &["args", "n"]))) } else { alias("r", &["args", "n"]) };
+        let mut q = query(mode, value);
+        q.temporal = Some(TemporalScopeIr::WithinSteps { steps: window });
+        let oracle = match mode {
+            SelectModeIr::All => Value::Array(expected.iter().map(|n| Value::number(*n)).collect()),
+            SelectModeIr::Distinct => {
+                let mut unique = Vec::new();
+                for n in expected { let value = Value::number(*n); if !unique.contains(&value) { unique.push(value); } }
+                Value::Array(unique)
+            }
+            SelectModeIr::First => expected.first().map(|n| Value::number(*n)).unwrap_or(Value::Missing),
+            SelectModeIr::Latest => expected.last().map(|n| Value::number(*n)).unwrap_or(Value::Missing),
+            SelectModeIr::Scalar => Value::number(expected.iter().sum::<i64>()),
+        };
+        prop_assert_eq!(selected(q, &data), Ok(oracle));
+    }
+    Ok(())
+}
+
+fn check_bounded_top_k(values: &[i64], count: u64, descending: bool) -> Result<(), TestCaseError> {
+    let mut q = query(SelectModeIr::All, record(vec![("n", alias("r", &["args", "n"])), ("step", alias("r", &["step"]))]));
+    q.order_by.push(OrderKeyIr { expr: alias("r", &["args", "n"]), direction: if descending { OrderDirectionIr::Desc } else { OrderDirectionIr::Asc } });
+    let p = program(vec![bound("x", q)], vec![demand_all("x")]);
+    let data = input(values.iter().enumerate().map(|(step, n)| event(step as u64, *n)).collect());
+    let mut plan = build_logical_plan(&p).unwrap();
+    let sort = plan.bundle.policies[0].nodes.iter_mut().find(|node| matches!(node.operator, LogicalOperator::Sort { .. })).unwrap();
+    let id = sort.id;
+    if let LogicalOperator::Sort { input, keys } = sort.operator.clone() {
+        sort.operator = LogicalOperator::TopK { input, keys, count };
+    }
+    let mut expected: Vec<_> = values.iter().copied().enumerate().collect();
+    expected.sort_by(|(a_step, a), (b_step, b)| {
+        (if descending { b.cmp(a) } else { a.cmp(b) }).then(a_step.cmp(b_step))
+    });
+    expected.truncate(count as usize);
+    let expected = Value::Array(expected.into_iter().map(|(step, n)| Value::record([
+        ("n", Value::number(n)), ("step", Value::number(step))])).collect());
+    let (actual, metrics) = evaluate_plan_with_metrics(&plan, &data);
+    prop_assert_eq!(&actual.policies[0].binding_values["x"], &Ok(expected));
+    let stats = &metrics[&("p".into(), id.0)];
+    prop_assert_eq!(stats.rows_examined, values.len());
+    prop_assert_eq!(stats.key_evaluations, values.len() * 3);
+    prop_assert_eq!(stats.peak_retained_rows, values.len().min(count as usize));
+    Ok(())
 }

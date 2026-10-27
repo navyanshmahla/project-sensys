@@ -41,9 +41,9 @@ impl std::error::Error for LogicalPlanError {}
 pub(crate) fn build_logical_plan(
     program: &CompiledPolicyProgramIr,
 ) -> Result<LogicalProgramPlan, LogicalPlanError> {
-    if program.ir_version != 2 {
+    if program.ir_version != POLICY_IR_VERSION {
         return Err(LogicalPlanError::program(format!(
-            "logical planning requires PolicyIR version 2, got {}",
+            "logical planning requires PolicyIR version {POLICY_IR_VERSION}, got {}",
             program.ir_version
         )));
     }
@@ -96,7 +96,7 @@ struct KnownBinding {
 }
 
 struct PolicyPlanner<'a> {
-    policy: &'a PolicyRuleV2Ir,
+    policy: &'a PolicyRuleIr,
     tools: &'a BTreeSet<String>,
     nodes: Vec<PlanNode>,
     bindings: BTreeMap<String, KnownBinding>,
@@ -104,7 +104,7 @@ struct PolicyPlanner<'a> {
 }
 
 impl<'a> PolicyPlanner<'a> {
-    fn new(policy: &'a PolicyRuleV2Ir, tools: &'a BTreeSet<String>) -> Self {
+    fn new(policy: &'a PolicyRuleIr, tools: &'a BTreeSet<String>) -> Self {
         Self {
             policy,
             tools,

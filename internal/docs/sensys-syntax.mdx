@@ -1,0 +1,264 @@
+---
+title: "SenSys Language"
+description: "Syntax and semantics of the SenSys policy language (APL), as implemented by the frontend in sensys-engine/src/frontend."
+---
+
+# SenSys Language
+
+A `.sensys` file declares the tools an agent can call, the environment and
+agents a deployment provides, and policies that decide each proposed tool
+call. Policies query the run's tool-call history with SQL-like `SELECT`
+bindings and check the result with `REQUIRE` expressions.
+
+This page is the reference for language version 1. The source of truth is the
+parser (`frontend/parser.rs`) and the checker (`frontend/semantic.rs`); if this
+page and the code disagree, the code wins and this page is the bug.
+
+## File Structure
+
+```sensys
+SENSYS 1
+
+TOOL ...      # any number
+ENV { ... }   # at most one
+AGENTS { ... } # at most one
+RUNTIME { ... } # at most one
+POLICY ...    # any number
+```
+
+- The file must start with the header `SENSYS 1`. A lowercase header or another
+  version number is a parse error.
+- Keywords are uppercase (`POLICY`, `SELECT`, `TRUE`, `NULL`). Identifiers such
+  as tool, field and binding names are case-sensitive and may not be keywords.
+- Declarations may appear in any order. Names (tools, policies, agents,
+  bindings, fields) must be unique in their scope.
+- Commas are optional between fields, agents, runtime keys and record fields.
+  Arrays and `GROUP BY` / `ORDER BY` lists need them.
+
+## Declarations
+
+### TOOL
+
+```sensys
+TOOL send_refund {
+  ARGS { case_id: string amount: number note: string? }
+  RESULT { refund_id: string }
+}
+```
+
+`ARGS` and `RESULT` are both optional and default to empty. A `?` after a type
+marks the field optional; reading an absent optional field yields MISSING
+(see [Outcomes](#outcomes)).
+
+Types: `string`, `number`, `boolean`, `timestamp`, `duration`, `null`, `any`,
+`array<T>`, and `object { field: T ... }`.
+
+Numbers are exact rationals, never floating point.
+
+### ENV
+
+```sensys
+ENV {
+  daily_refund_limit: number = 1000
+  blocked_customers: array<string>
+}
+```
+
+Deployment-provided values, read as `env.<field>`. A field may have a default,
+which must be a constant expression.
+
+### AGENTS
+
+```sensys
+AGENTS { support_agent compliance_agent }
+```
+
+The deployment's agent IDs; duplicates are rejected. The checker does not yet
+verify that agent IDs used in policies appear in this list.
+
+### RUNTIME
+
+```sensys
+RUNTIME {
+  UNMATCHED_TOOL: ALLOW
+  MALFORMED_EVENT: BLOCK
+  MISSING_VALUE: BLOCK
+  EVALUATION_ERROR: BLOCK
+  MAX_LATENESS: 30s
+}
+```
+
+| Key | Meaning | Default |
+|---|---|---|
+| `UNMATCHED_TOOL` | Decision when no policy applies to the proposed call | `BLOCK` |
+| `MALFORMED_EVENT` | Decision for a malformed or too-late proposal | `BLOCK` |
+| `MISSING_VALUE` | `ON MISSING` for policies that do not set it | `BLOCK` |
+| `EVALUATION_ERROR` | `ON ERROR` for policies that do not set it | `BLOCK` |
+| `MAX_LATENESS` | Allowed lateness: events more than this behind the newest admitted timestamp are refused | unbounded |
+
+`MAX_LATENESS` is what lets the engine forget old rows under duration windows.
+Without it, a `WITHIN <duration>` window must keep every row, because a late
+event could still land inside it. See
+[Physical Executor Benchmarks](/docs/physical-benchmarks).
+
+## Policies
+
+```sensys
+POLICY refund_requires_verification {
+  DESCRIPTION "A refund needs an eligible verification for the same case."
+  WHEN send_refund.PROPOSED
+  WHERE event.args.amount > 0
+
+  LET verification = SELECT LATEST v
+    FROM verify_refund_candidate.COMPLETED AS v
+    WHERE v.args.case_id == event.args.case_id
+    BEFORE event.step
+
+  REQUIRE verification EXISTS
+  REQUIRE verification.result.eligible
+
+  ON PASS ALLOW
+  ON FAIL BLOCK
+  ON MISSING WARN
+  ON ERROR REQUIRE_HUMAN_APPROVAL
+}
+```
+
+Parts, in order:
+
+1. `DESCRIPTION "..."`: optional.
+2. `WHEN <tool>.PROPOSED`: the policy applies to proposed calls of this tool.
+   Zero or more `WHERE <expr>` filters narrow it further; if a filter is false,
+   the policy does not apply.
+3. Any mix of `LET` bindings and `REQUIRE` expressions. A binding may only use
+   bindings declared before it.
+4. `ON PASS` and `ON FAIL` are required. `ON MISSING` and `ON ERROR` default
+   to the `RUNTIME` values.
+
+Decisions: `ALLOW`, `WARN`, `REQUIRE_HUMAN_APPROVAL`, `BLOCK` (in increasing
+severity).
+
+### Outcomes
+
+For each policy whose trigger matches:
+
+- Requirements are evaluated in order. The first one that is false makes the
+  outcome **FAIL**; later requirements are not evaluated.
+- If evaluation needs a value that is absent (an optional field that is not
+  set, a field of a `LATEST`/`FIRST` binding that found no row, `MIN`/`MAX`
+  over no rows), the outcome is **MISSING**. `COUNT()` and `SUM` over no rows
+  are 0.
+- If evaluation faults (for example, division by zero), the outcome is
+  **ERROR**.
+- Otherwise the outcome is **PASS**.
+
+Only values a requirement actually needs are evaluated, so an unused binding
+never causes MISSING or ERROR.
+
+The final decision for a proposal is the most severe decision among all
+policies that apply. If none applies, it is `RUNTIME.UNMATCHED_TOOL`.
+
+## The Event
+
+Inside a policy, `event` is the proposed call:
+
+| Path | Type |
+|---|---|
+| `event.args.<field>` | from the tool's `ARGS` |
+| `event.step` | number: position in the run, assigned at admission |
+| `event.tool_call_id` | string |
+| `event.metadata.agent_id` | string |
+| `event.metadata.run_id` | string |
+| `event.metadata.timestamp` | timestamp |
+
+A historical row from a `COMPLETED` stream has the same fields plus
+`result.<field>`. A row from a `FAILED` stream has `error` (optional, `any`)
+instead of `result`.
+
+## Queries
+
+```sensys
+LET name = SELECT [mode] <expr>
+  FROM <source> AS <alias> [scope]
+  [JOIN <source> AS <alias> [scope] ON <expr>]...
+  [WHERE <expr>]...
+  [BEFORE event.step | WITHIN <window>]
+  [GROUP BY <expr>, ...]
+  [HAVING <expr>]
+  [ORDER BY <expr> [ASC|DESC], ...]
+```
+
+### Sources
+
+- `<tool>.COMPLETED` or `<tool>.FAILED`: the history of that tool's calls.
+  Reading `PROPOSED` history is an error; the proposal is `event`.
+- A previous binding that holds rows (from `SELECT ALL`), read with its own
+  alias: `FROM verified AS x`.
+
+### Select Modes
+
+| Mode | Result |
+|---|---|
+| none (bare `SELECT`) | One value from a global aggregate: `SELECT COUNT()`, `SELECT SUM(r.args.amount)`. Requires an aggregate and no `GROUP BY` |
+| `LATEST` | The most recent matching row, or nothing. Requires a raw tool stream; cannot be grouped, aggregated or ordered |
+| `FIRST` | The first row in order, or nothing |
+| `ALL` | Every row, as an array. Required with `GROUP BY` (or `FIRST`) |
+| `DISTINCT` | The distinct values, as an array. Cannot be grouped or aggregated |
+
+The selected expression can be a row alias (`SELECT LATEST r`), a path, or a
+record such as `{ customer: r.args.customer_id total: SUM(r.args.amount) }`.
+
+### Temporal Scope
+
+| Scope | Rows included |
+|---|---|
+| `BEFORE event.step` | Every row admitted before the proposal. The anchor must be exactly `event.step` |
+| `WITHIN 12 STEPS` | Rows from the last 12 steps |
+| `WITHIN 24h` | Rows whose timestamp is within 24 hours of the proposal |
+
+Duration units: `ns`, `us`, `ms`, `s`, `m`, `h`, `d`.
+
+A scope after the query applies to all of its raw tool streams; a scope after
+one `FROM`/`JOIN` source applies to that source only. A query reading only
+bindings cannot have a temporal scope.
+
+### Joins, Grouping, Ordering
+
+- `JOIN <source> AS <alias> ON <expr>` joins another source on any boolean
+  condition, typically an equality.
+- `GROUP BY` takes one or more expressions without aggregates. Non-aggregated
+  expressions in `SELECT` must appear in `GROUP BY`.
+- `HAVING` filters groups and needs aggregation or `GROUP BY`.
+- `ORDER BY` sorts by orderable values. Ties are broken deterministically by
+  step, tool-call ID and binding position.
+
+## Expressions
+
+| Kind | Syntax |
+|---|---|
+| Literals | `"text"`, `42`, `2.5`, `15%`, `30s`, `TRUE`, `FALSE`, `NULL` |
+| Paths | `event.args.amount`, `env.limit`, `r.result.ok`, `binding.field` |
+| Arrays and records | `[1, 2]`, `{ id: r.args.id total: SUM(r.args.amount) }` |
+| Arithmetic | `+ - * /`, unary `-` and `+` |
+| Comparison | `== != < <= > >=` |
+| Membership | `x IN array`, `x NOT IN array` |
+| Logic | `AND`, `OR`, `NOT` |
+| Presence | `binding EXISTS`, `binding NOT EXISTS` |
+| Aggregates | `COUNT()`, `SUM(x)`, `MIN(x)`, `MAX(x)` |
+| Quantifiers | `ALL(x IN arr, pred)`, `ANY(x IN arr, pred)`, `NONE(x IN arr, pred)` |
+
+Precedence, loosest first: `OR`, `AND`, comparison / `IN` / `EXISTS`, `+ -`,
+`* /`, unary. Parentheses group.
+
+Timestamps and durations combine: `event.metadata.timestamp -
+last.metadata.timestamp >= 15m`.
+
+Aggregates are allowed only in `SELECT`, `HAVING` and `ORDER BY`, and cannot
+nest. A quantifier variable may not shadow a visible name.
+
+## Compilation
+
+`sensys compile policy.sensys` parses, checks and lowers a file to PolicyIR
+(see [PolicyIR](/docs/policy-ir)), as debug JSON or canonical CBOR.
+`sensys plan policy.sensys` additionally runs the planner and optimizer and
+prints the physical plan as an unstable debug report.

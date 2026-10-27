@@ -1,13 +1,23 @@
 # sensys-engine
 
-Rust implementation of SenSys Engine and SenSys Kernel.
+Rust compiler for the SenSys policy language.
 
-Planned scope:
+Implemented:
 
-- `.sensys` parser
-- AST
-- semantic validation against tool schemas
-- PolicyIR lowering
-- runtime indexes
-- deterministic policy evaluator
+- `.sensys` lexer and parser (`src/frontend/`)
+- semantic validation against tool, environment and agent schemas
+- lowering to PolicyIR, the canonical artifact (`src/policy_ir.rs`)
+- logical planning, rule-based optimization, incremental and physical planning
+- a test-only physical-plan executor with model-based and scaling tests
 
+Planned:
+
+- the production runtime that admits events and decides proposals
+
+CLI:
+
+```bash
+cargo run --bin sensys -- compile policy.sensys [--format json|cbor] [--out file]
+cargo run --bin sensys -- plan policy.sensys [--stage physical|incremental]
+cargo run --bin sensys -- hash compiled.sensysc
+```

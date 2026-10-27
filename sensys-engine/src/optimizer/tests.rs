@@ -6,7 +6,7 @@ use super::{
 };
 use crate::policy_ir::*;
 use crate::{
-    compile_sensys_v2_source,
+    compile_sensys_source,
     logical_plan::{ir::*, planner::build_logical_plan},
     LoweringContext,
 };
@@ -14,7 +14,7 @@ use proptest::prelude::*;
 use std::collections::BTreeMap;
 
 pub(super) fn contract(body: &str) -> CompiledPolicyProgramIr {
-    compile_sensys_v2_source(&format!(r#"SENSYS 2
+    compile_sensys_source(&format!(r#"SENSYS 1
 TOOL observe {{ ARGS {{ customer: string amount: number note: number? }} RESULT {{ ok: boolean }} }}
 TOOL pay {{ ARGS {{ customer: string amount: number }} RESULT {{}} }}
 ENV {{ limit: number }}

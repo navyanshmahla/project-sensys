@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+/// PolicyIR version produced by lowering and required by the planner.
+pub const POLICY_IR_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExactNumberIr {
     pub numerator: String,
@@ -14,7 +17,7 @@ pub struct CompiledPolicyProgramIr {
     pub environment: Option<EnvironmentSchemaIr>,
     pub agents: Vec<String>,
     pub runtime: RuntimeDefaultsIr,
-    pub bundle: PolicyBundleV2Ir,
+    pub bundle: PolicyBundleIr,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,25 +81,25 @@ pub enum DecisionIr {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PolicyBundleV2Ir {
+pub struct PolicyBundleIr {
     pub policy_bundle_id: String,
     pub version: String,
     pub environment_id: String,
-    pub policies: Vec<PolicyRuleV2Ir>,
+    pub policies: Vec<PolicyRuleIr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PolicyRuleV2Ir {
+pub struct PolicyRuleIr {
     pub policy_id: String,
     pub description: String,
-    pub trigger: TriggerV2Ir,
+    pub trigger: TriggerIr,
     pub bindings: Vec<BindingIr>,
     pub requirements: Vec<ExprIr>,
-    pub effects: EffectsV2Ir,
+    pub effects: EffectsIr,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TriggerV2Ir {
+pub struct TriggerIr {
     pub tool: String,
     pub filters: Vec<ExprIr>,
 }
@@ -109,7 +112,7 @@ pub struct BindingIr {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EffectsV2Ir {
+pub struct EffectsIr {
     pub on_pass: DecisionIr,
     pub on_fail: DecisionIr,
     pub on_missing: DecisionIr,

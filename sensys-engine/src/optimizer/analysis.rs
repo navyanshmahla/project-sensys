@@ -316,7 +316,7 @@ struct Context<'a> {
 
 /// Validate every node, including unused nodes, before returning any analysis.
 pub(crate) fn analyze(plan: &LogicalProgramPlan) -> Result<ProgramAnalysis, String> {
-    if plan.plan_version != LOGICAL_PLAN_VERSION || plan.source_ir_version != 2 {
+    if plan.plan_version != LOGICAL_PLAN_VERSION || plan.source_ir_version != POLICY_IR_VERSION {
         return Err("unsupported logical plan or source IR version".into());
     }
     unique_names(plan.catalog.tools.iter().map(|t| t.name.as_str()), "tool")?;
@@ -1615,7 +1615,7 @@ mod tests {
         optional.optional = true;
         LogicalProgramPlan {
             plan_version: LOGICAL_PLAN_VERSION,
-            source_ir_version: 2,
+            source_ir_version: POLICY_IR_VERSION,
             catalog: LogicalCatalog {
                 tools: vec![ToolSchemaIr {
                     name: "tool".into(),

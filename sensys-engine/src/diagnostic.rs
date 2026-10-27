@@ -1,6 +1,4 @@
-use crate::ast::SourceSpan;
-use crate::lower::LowerError;
-use crate::semantic::SemanticError;
+use crate::span::SourceSpan;
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,48 +46,3 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum CompileError {
-    Lex(LexError),
-    Parse(ParseError),
-    Semantic(SemanticError),
-    Lower(LowerError),
-}
-
-impl fmt::Display for CompileError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Lex(err) => write!(f, "{err}"),
-            Self::Parse(err) => write!(f, "{err}"),
-            Self::Semantic(err) => write!(f, "{err}"),
-            Self::Lower(err) => write!(f, "{err}"),
-        }
-    }
-}
-
-impl std::error::Error for CompileError {}
-
-impl From<LexError> for CompileError {
-    fn from(value: LexError) -> Self {
-        Self::Lex(value)
-    }
-}
-
-impl From<ParseError> for CompileError {
-    fn from(value: ParseError) -> Self {
-        Self::Parse(value)
-    }
-}
-
-impl From<SemanticError> for CompileError {
-    fn from(value: SemanticError) -> Self {
-        Self::Semantic(value)
-    }
-}
-
-impl From<LowerError> for CompileError {
-    fn from(value: LowerError) -> Self {
-        Self::Lower(value)
-    }
-}

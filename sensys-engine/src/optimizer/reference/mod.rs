@@ -1,4 +1,4 @@
-//! Test-only reference semantics for valid V2 programs.
+//! Test-only reference semantics for valid programs.
 //!
 //! Evaluation is lazy: only values a consumer demands are computed, and only
 //! demanded values can produce MISSING or ERROR. `binding EXISTS` evaluates the

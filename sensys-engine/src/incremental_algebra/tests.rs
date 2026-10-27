@@ -980,7 +980,7 @@ fn quantifiers_and_boolean_observations_short_circuit_in_sequence_order() {
 }
 
 #[test]
-fn hand_built_formulas_match_existing_v2_binding_oracle() {
+fn hand_built_formulas_match_existing_binding_oracle() {
     use crate::optimizer::reference::{
         evaluate_ir, evaluate_ir_binding, Event, EventStatus, Input,
     };
@@ -995,8 +995,8 @@ fn hand_built_formulas_match_existing_v2_binding_oracle() {
         "MAX(r.args.amount)",
         "ALL 1 / r.args.amount",
     ] {
-        let source = format!("SENSYS 2 TOOL observe {{ ARGS {{ amount: number? }} RESULT {{}} }} TOOL pay {{ ARGS {{}} RESULT {{}} }} POLICY p {{ WHEN pay.PROPOSED LET x = SELECT {query} FROM observe.COMPLETED AS r REQUIRE x EXISTS ON PASS ALLOW ON FAIL BLOCK ON MISSING BLOCK ON ERROR BLOCK }}");
-        let ir = crate::compile_sensys_v2_source(
+        let source = format!("SENSYS 1 TOOL observe {{ ARGS {{ amount: number? }} RESULT {{}} }} TOOL pay {{ ARGS {{}} RESULT {{}} }} POLICY p {{ WHEN pay.PROPOSED LET x = SELECT {query} FROM observe.COMPLETED AS r REQUIRE x EXISTS ON PASS ALLOW ON FAIL BLOCK ON MISSING BLOCK ON ERROR BLOCK }}");
+        let ir = crate::compile_sensys_source(
             &source,
             crate::LoweringContext {
                 policy_bundle_id: "algebra".into(),

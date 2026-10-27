@@ -1,6 +1,5 @@
 use super::ast::*;
-use super::semantic::{SemanticModelV2, SemanticType, ValidatedProgramV2};
-use crate::lower::LoweringContext;
+use super::semantic::{SemanticModel, SemanticType, ValidatedProgram};
 use crate::policy_ir::*;
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -8,22 +7,29 @@ use num_traits::{One, Zero};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct LowerErrorV2 {
-    pub message: String,
-    pub span: crate::ast::SourceSpan,
+pub struct LoweringContext {
+    pub policy_bundle_id: String,
+    pub version: String,
+    pub environment_id: String,
 }
-impl fmt::Display for LowerErrorV2 {
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LowerError {
+    pub message: String,
+    pub span: crate::span::SourceSpan,
+}
+impl fmt::Display for LowerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} at {:?}", self.message, self.span)
     }
 }
-impl std::error::Error for LowerErrorV2 {}
+impl std::error::Error for LowerError {}
 
-pub fn lower_sensys_v2(
-    validated: ValidatedProgramV2,
+pub fn lower_sensys(
+    validated: ValidatedProgram,
     ctx: LoweringContext,
-) -> Result<CompiledPolicyProgramIr, LowerErrorV2> {
-    let ValidatedProgramV2 { ast, model } = validated;
+) -> Result<CompiledPolicyProgramIr, LowerError> {
+    let ValidatedProgram { ast, model } = validated;
     let runtime = ast
         .runtime
         .as_ref()
@@ -39,7 +45,7 @@ pub fn lower_sensys_v2(
                 result: lower_fields(&t.result, &model)?,
             })
         })
-        .collect::<Result<Vec<_>, LowerErrorV2>>()?;
+        .collect::<Result<Vec<_>, LowerError>>()?;
     let environment = ast
         .env
         .as_ref()
@@ -55,12 +61,12 @@ pub fn lower_sensys_v2(
         policies.push(lower_policy(policy, &runtime, &model)?);
     }
     Ok(CompiledPolicyProgramIr {
-        ir_version: 2,
+        ir_version: POLICY_IR_VERSION,
         tool_registry: tools,
         environment,
         agents,
         runtime,
-        bundle: PolicyBundleV2Ir {
+        bundle: PolicyBundleIr {
             policy_bundle_id: ctx.policy_bundle_id,
             version: ctx.version,
             environment_id: ctx.environment_id,
@@ -72,9 +78,9 @@ pub fn lower_sensys_v2(
 fn lower_policy(
     policy: &PolicyAst,
     runtime: &RuntimeDefaultsIr,
-    model: &SemanticModelV2,
-) -> Result<PolicyRuleV2Ir, LowerErrorV2> {
-    let trigger = TriggerV2Ir {
+    model: &SemanticModel,
+) -> Result<PolicyRuleIr, LowerError> {
+    let trigger = TriggerIr {
         tool: policy.trigger.tool.clone(),
         filters: policy
             .trigger
@@ -88,7 +94,7 @@ fn lower_policy(
         let ty = model
             .binding_types
             .get(&(policy.id.clone(), binding.name.clone()))
-            .ok_or_else(|| LowerErrorV2 {
+            .ok_or_else(|| LowerError {
                 message: format!("missing validated type for binding `{}`", binding.name),
                 span: binding.span,
             })?;
@@ -98,7 +104,7 @@ fn lower_policy(
             result_type: lower_semantic_type(ty),
         });
     }
-    Ok(PolicyRuleV2Ir {
+    Ok(PolicyRuleIr {
         policy_id: policy.id.clone(),
         description: policy.description.clone().unwrap_or_default(),
         trigger,
@@ -108,7 +114,7 @@ fn lower_policy(
             .iter()
             .map(|e| lower_expr(e, model))
             .collect::<Result<_, _>>()?,
-        effects: EffectsV2Ir {
+        effects: EffectsIr {
             on_pass: decision(policy.effects.on_pass),
             on_fail: decision(policy.effects.on_fail),
             on_missing: policy
@@ -125,7 +131,7 @@ fn lower_policy(
     })
 }
 
-fn lower_query(query: &QueryAst, model: &SemanticModelV2) -> Result<QueryIr, LowerErrorV2> {
+fn lower_query(query: &QueryAst, model: &SemanticModel) -> Result<QueryIr, LowerError> {
     let mut stable = Vec::new();
     let direction = if query.select.mode == SelectModeAst::Latest {
         OrderDirectionIr::Desc
@@ -151,7 +157,7 @@ fn lower_query(query: &QueryAst, model: &SemanticModelV2) -> Result<QueryIr, Low
                     on: lower_expr(&j.on, model)?,
                 })
             })
-            .collect::<Result<_, LowerErrorV2>>()?,
+            .collect::<Result<_, LowerError>>()?,
         filters: query
             .filters
             .iter()
@@ -184,7 +190,7 @@ fn lower_query(query: &QueryAst, model: &SemanticModelV2) -> Result<QueryIr, Low
                     },
                 })
             })
-            .collect::<Result<_, LowerErrorV2>>()?,
+            .collect::<Result<_, LowerError>>()?,
         stable_tie_breakers: stable,
     })
 }
@@ -214,7 +220,7 @@ fn add_stable(
         }),
     }
 }
-fn lower_relation(r: &RelationAst, model: &SemanticModelV2) -> Result<RelationIr, LowerErrorV2> {
+fn lower_relation(r: &RelationAst, model: &SemanticModel) -> Result<RelationIr, LowerError> {
     let source = match &r.source {
         RelationSourceAst::Binding { name } => RelationSourceIr::Binding { name: name.clone() },
         RelationSourceAst::ToolStream { tool, status } => RelationSourceIr::ToolStream {
@@ -223,7 +229,7 @@ fn lower_relation(r: &RelationAst, model: &SemanticModelV2) -> Result<RelationIr
                 HistoricalStatusAst::Completed => HistoricalStatusIr::Completed,
                 HistoricalStatusAst::Failed => HistoricalStatusIr::Failed,
                 HistoricalStatusAst::Proposed => {
-                    return Err(LowerErrorV2 {
+                    return Err(LowerError {
                         message: "PROPOSED relation survived validation".into(),
                         span: r.span,
                     })
@@ -243,8 +249,8 @@ fn lower_relation(r: &RelationAst, model: &SemanticModelV2) -> Result<RelationIr
 }
 fn lower_temporal(
     t: &TemporalScopeAst,
-    model: &SemanticModelV2,
-) -> Result<TemporalScopeIr, LowerErrorV2> {
+    model: &SemanticModel,
+) -> Result<TemporalScopeIr, LowerError> {
     match t {
         TemporalScopeAst::Before { anchor, .. } => Ok(TemporalScopeIr::Before {
             anchor: lower_expr(anchor, model)?,
@@ -253,7 +259,7 @@ fn lower_temporal(
             Ok(TemporalScopeIr::WithinSteps { steps: *steps })
         }
         TemporalScopeAst::WithinDuration { literal, span } => Ok(TemporalScopeIr::WithinDuration {
-            nanoseconds: duration_ns(literal).ok_or_else(|| LowerErrorV2 {
+            nanoseconds: duration_ns(literal).ok_or_else(|| LowerError {
                 message: format!("invalid duration `{literal}`"),
                 span: *span,
             })?,
@@ -261,7 +267,7 @@ fn lower_temporal(
     }
 }
 
-fn lower_expr(e: &ExprAst, model: &SemanticModelV2) -> Result<ExprIr, LowerErrorV2> {
+fn lower_expr(e: &ExprAst, model: &SemanticModel) -> Result<ExprIr, LowerError> {
     Ok(match &e.kind {
         ExprKindAst::Literal(v) => ExprIr::Literal {
             value: match v {
@@ -271,7 +277,7 @@ fn lower_expr(e: &ExprAst, model: &SemanticModelV2) -> Result<ExprIr, LowerError
                 LiteralAst::Number(n) => LiteralIr::Number(exact(n, false, e.span)?),
                 LiteralAst::Percentage(n) => LiteralIr::Number(exact(n, true, e.span)?),
                 LiteralAst::Duration(d) => LiteralIr::Duration {
-                    nanoseconds: duration_ns(d).ok_or_else(|| LowerErrorV2 {
+                    nanoseconds: duration_ns(d).ok_or_else(|| LowerError {
                         message: format!("invalid duration `{d}`"),
                         span: e.span,
                     })?,
@@ -283,7 +289,7 @@ fn lower_expr(e: &ExprAst, model: &SemanticModelV2) -> Result<ExprIr, LowerError
                 .path_roots
                 .get(&e.id)
                 .cloned()
-                .ok_or_else(|| LowerErrorV2 {
+                .ok_or_else(|| LowerError {
                     message: "unresolved path".into(),
                     span: e.span,
                 })?,
@@ -304,7 +310,7 @@ fn lower_expr(e: &ExprAst, model: &SemanticModelV2) -> Result<ExprIr, LowerError
                         value: lower_expr(v, model)?,
                     })
                 })
-                .collect::<Result<_, LowerErrorV2>>()?,
+                .collect::<Result<_, LowerError>>()?,
         },
         ExprKindAst::Unary { op, expr } => ExprIr::Unary {
             op: match op {
@@ -354,13 +360,13 @@ fn lower_expr(e: &ExprAst, model: &SemanticModelV2) -> Result<ExprIr, LowerError
 fn exact(
     text: &str,
     percent: bool,
-    span: crate::ast::SourceSpan,
-) -> Result<ExactNumberIr, LowerErrorV2> {
+    span: crate::span::SourceSpan,
+) -> Result<ExactNumberIr, LowerError> {
     let mut pieces = text.split('.');
     let whole = pieces.next().unwrap_or("0");
     let fraction = pieces.next();
     if pieces.next().is_some() {
-        return Err(LowerErrorV2 {
+        return Err(LowerError {
             message: "malformed exact number".into(),
             span,
         });
@@ -368,7 +374,7 @@ fn exact(
     let (mut numerator, mut denominator) = if let Some(frac) = fraction {
         let digits = format!("{whole}{frac}");
         (
-            digits.parse::<BigInt>().map_err(|_| LowerErrorV2 {
+            digits.parse::<BigInt>().map_err(|_| LowerError {
                 message: "malformed exact number".into(),
                 span,
             })?,
@@ -376,7 +382,7 @@ fn exact(
         )
     } else {
         (
-            whole.parse::<BigInt>().map_err(|_| LowerErrorV2 {
+            whole.parse::<BigInt>().map_err(|_| LowerError {
                 message: "malformed exact number".into(),
                 span,
             })?,
@@ -415,8 +421,8 @@ fn duration_ns(text: &str) -> Option<String> {
 }
 fn lower_fields(
     fields: &[FieldDeclAst],
-    model: &SemanticModelV2,
-) -> Result<Vec<FieldSchemaIr>, LowerErrorV2> {
+    model: &SemanticModel,
+) -> Result<Vec<FieldSchemaIr>, LowerError> {
     fields
         .iter()
         .map(|f| {
@@ -438,7 +444,7 @@ fn lower_fields(
         })
         .collect()
 }
-fn lower_type(t: &TypeAst, model: &SemanticModelV2) -> Result<TypeIr, LowerErrorV2> {
+fn lower_type(t: &TypeAst, model: &SemanticModel) -> Result<TypeIr, LowerError> {
     Ok(match t {
         TypeAst::String(_) => TypeIr::String,
         TypeAst::Number(_) => TypeIr::Number,

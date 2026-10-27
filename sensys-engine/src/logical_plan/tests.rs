@@ -5,7 +5,8 @@ use crate::policy_ir::{
     HistoricalStatusIr, LiteralIr, OrderDirectionIr, OrderKeyIr, PathRootIr, QueryIr,
     RecordFieldIr, RelationSourceIr, SelectModeIr, StableKeyIr, TemporalScopeIr, TypeIr,
 };
-use crate::{compile_sensys_v2_source, LoweringContext};
+use crate::policy_ir::POLICY_IR_VERSION;
+use crate::{compile_sensys_source, LoweringContext};
 use std::collections::BTreeSet;
 
 fn context() -> LoweringContext {
@@ -18,7 +19,7 @@ fn context() -> LoweringContext {
 
 fn coverage_source() -> &'static str {
     r#"
-SENSYS 2
+SENSYS 1
 
 TOOL verify_case {
   ARGS { case_id: string customer_id: string }
@@ -145,7 +146,7 @@ POLICY complete_coverage {
 }
 
 fn plan() -> LogicalProgramPlan {
-    let ir = compile_sensys_v2_source(coverage_source(), context()).unwrap();
+    let ir = compile_sensys_source(coverage_source(), context()).unwrap();
     build_logical_plan(&ir).unwrap()
 }
 
@@ -196,7 +197,7 @@ fn coverage_fixture_contains_every_logical_operator() {
 
 #[test]
 fn coverage_fixture_preserves_catalog_statuses_and_decisions() {
-    let ir = compile_sensys_v2_source(coverage_source(), context()).unwrap();
+    let ir = compile_sensys_source(coverage_source(), context()).unwrap();
     let plan = build_logical_plan(&ir).unwrap();
     assert_eq!(plan.catalog.tools, ir.tool_registry);
     assert_eq!(plan.catalog.environment, ir.environment);
@@ -375,21 +376,21 @@ fn logical_plan_arena_is_acyclic_and_deterministic() {
 
 #[test]
 fn malformed_direct_policy_ir_fails_closed() {
-    let mut ir = compile_sensys_v2_source(coverage_source(), context()).unwrap();
-    ir.ir_version = 1;
+    let mut ir = compile_sensys_source(coverage_source(), context()).unwrap();
+    ir.ir_version = POLICY_IR_VERSION + 1;
     assert!(build_logical_plan(&ir)
         .unwrap_err()
         .message
-        .contains("requires PolicyIR version 2"));
+        .contains("requires PolicyIR version 1"));
 
-    let mut ir = compile_sensys_v2_source(coverage_source(), context()).unwrap();
+    let mut ir = compile_sensys_source(coverage_source(), context()).unwrap();
     ir.bundle.policies[0].trigger.tool = "unknown".into();
     assert!(build_logical_plan(&ir)
         .unwrap_err()
         .message
         .contains("unknown tool"));
 
-    let mut ir = compile_sensys_v2_source(coverage_source(), context()).unwrap();
+    let mut ir = compile_sensys_source(coverage_source(), context()).unwrap();
     let joined_copy = ir.bundle.policies[0]
         .bindings
         .iter_mut()
@@ -403,7 +404,7 @@ fn malformed_direct_policy_ir_fails_closed() {
         .message
         .contains("unknown or forward binding"));
 
-    let mut ir = compile_sensys_v2_source(coverage_source(), context()).unwrap();
+    let mut ir = compile_sensys_source(coverage_source(), context()).unwrap();
     ir.bundle.policies[0].bindings[0]
         .query
         .filters
@@ -416,7 +417,7 @@ fn malformed_direct_policy_ir_fails_closed() {
         .message
         .contains("aggregate used outside"));
 
-    let mut ir = compile_sensys_v2_source(coverage_source(), context()).unwrap();
+    let mut ir = compile_sensys_source(coverage_source(), context()).unwrap();
     ir.bundle.policies[0].bindings[0].query.from.temporal = Some(TemporalScopeIr::Before {
         anchor: ExprIr::Path {
             root: PathRootIr::Alias("v".into()),
@@ -431,7 +432,7 @@ fn malformed_direct_policy_ir_fails_closed() {
 
 #[test]
 fn planner_is_exhaustive_over_select_modes() {
-    let ir = compile_sensys_v2_source(coverage_source(), context()).unwrap();
+    let ir = compile_sensys_source(coverage_source(), context()).unwrap();
     let modes = ir.bundle.policies[0]
         .bindings
         .iter()
@@ -450,7 +451,7 @@ fn planner_is_exhaustive_over_select_modes() {
 }
 
 fn fixture_ir() -> CompiledPolicyProgramIr {
-    compile_sensys_v2_source(coverage_source(), context()).unwrap()
+    compile_sensys_source(coverage_source(), context()).unwrap()
 }
 
 fn query_mut<'a>(ir: &'a mut CompiledPolicyProgramIr, name: &str) -> &'a mut QueryIr {

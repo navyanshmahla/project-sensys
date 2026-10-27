@@ -12,11 +12,11 @@ use crate::optimizer::{
     search::{optimize, OptimizerOptions},
 };
 use crate::policy_ir::CompiledPolicyProgramIr;
-use crate::{compile_sensys_v2_source, LoweringContext};
+use crate::{compile_sensys_source, LoweringContext};
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
-pub(super) const SCHEMA: &str = "SENSYS 2
+pub(super) const SCHEMA: &str = "SENSYS 1
 TOOL risk_signal { ARGS { customer: string amount: number divisor: number note: number? } RESULT { ok: boolean } }
 TOOL send_payment { ARGS { customer: string amount: number divisor: number } RESULT { ok: boolean } }
 ENV { limit: number } AGENTS { worker supervisor }";
@@ -84,7 +84,7 @@ POLICY generated {{ WHEN send_payment.PROPOSED {body} ON PASS ALLOW ON FAIL BLOC
 }
 
 pub(super) fn compile(text: &str) -> (CompiledPolicyProgramIr, PhysicalProgramPlan) {
-    let ir = compile_sensys_v2_source(
+    let ir = compile_sensys_source(
         text,
         LoweringContext {
             policy_bundle_id: "fixture".into(),

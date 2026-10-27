@@ -3,13 +3,14 @@ title: Physical Executor Benchmarks
 ---
 
 How the physical-plan executor is tested for correctness and for scaling, and
-what the catalogue upgrade on the `sensys-physical-benchmarks` branch changed.
-The executor measured here is the Rust `test_executor`, the reference for the
-Lean executor's data structures; it is not the production kernel.
+what the catalogue upgrade (October 2026, originally the
+`mael-physical-benchmarks` branch, now in `main`) changed. The executor measured
+here is the Rust `test_executor`, the specification for the production
+runtime's data structures; it is not itself a production runtime.
 
 ## Why not search
 
-The earlier experiment on `sensys-global-plan-search` tried cost-based search
+The earlier experiment on the `mael-global-plan-search` branch (since deleted) tried cost-based search
 over alternative implementations (Deferred vs incremental vs cached, hash vs
 nested join, retained vs transient sources). The rule-based default planner
 tied the best measured candidate in every workload, and the cost model's
@@ -19,7 +20,7 @@ Every alternative also ran on the same executor, so no search could see the
 real problem: the operator implementations were O(history).
 
 The planner stays rule-based (finite operators, required/provided properties,
-compositional incrementalization). This branch changed the implementations
+compositional incrementalization). The upgrade changed the implementations
 behind the operators, not the plan shapes.
 
 ## Catalogue changes
@@ -128,7 +129,7 @@ expired). Machine: Apple Silicon laptop, release profile.
 Rows read grew linearly with history for every windowed policy: the keyed
 bucket was cloned and scanned before the window was applied.
 
-### After (this branch, 20 480 → 204 800 events)
+### After (upgraded executor, 20 480 → 204 800 events)
 
 Counted work (the gate): rows read per decision are identical at 20 480 and
 204 800 events for every windowed policy, both skews. Retained rows stay at the
@@ -195,6 +196,6 @@ Appends stay at 4–7 µs/event; loading 204 800 events takes about one second.
   (`SUM(a·b)` over an equi-join as a product of per-side sums) is a planner
   topic, not an executor one.
 - The executor is `cfg(test)`. These data structures are the specification
-  for the Lean executor; the proofs per layout (window eviction never drops a
+  for the production runtime; the proofs per layout (window eviction never drops a
   reachable row, windowed accumulator equals the aggregate over the window,
   keyed bucket returns exactly the scope-filtered rows) are the next step.

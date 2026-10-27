@@ -1,6 +1,6 @@
 ---
 title: "SenSys"
-description: "Internal docs for SenSys, the policy engine and kernel for AI agent tool-call enforcement."
+description: "Internal docs for SenSys, the policy compiler and engine for AI agent tool-call enforcement."
 ---
 
 # SenSys Internal Docs
@@ -10,7 +10,7 @@ SenSys is the policy enforcement system.
 Formal naming:
 
 - System/runtime: SenSys
-- Engine/verifier: SenSys Engine or SenSys Kernel
+- Compiler/engine: SenSys Engine
 - User-facing language: APL, the AI Agent Policy Language
 - Source file extension: `.sensys`
 
@@ -23,7 +23,7 @@ The intended project layout is a monorepo with three main packages:
 
 ```text
 project-sensys/
-  sensys-engine/   # Rust engine, parser, IR, evaluator, runtime indexes
+  sensys-engine/   # Rust compiler: frontend, PolicyIR, planner, optimizer
   sensys-sdk/      # SDKs/adapters for agent frameworks
   sensys-llm/      # NL policy -> .sensys compiler assistant
   internal/        # Internal Mintlify docs site and design specs
@@ -61,6 +61,8 @@ kept so coding agents working directly in the repository get the same context.
 
 ## Current Internal Docs
 
-- `ir-v1.mdx`: canonical ToolCallIR, EventIR, and PolicyIR.
-- `sensys-syntax-v1.mdx`: APL/SenSys language syntax primitives.
-- `sensys-examples-v1.mdx`: concrete `.sensys` policy examples.
+- `sensys-syntax.mdx`: the SenSys language (APL), syntax and semantics.
+- `sensys-examples.mdx`: concrete `.sensys` policies, compiled and planned.
+- `policy-ir.mdx`: PolicyIR, the canonical artifact, and the internal plans.
+- `physical-benchmarks.mdx`: executor correctness and scaling methodology and results.
+- `testing/`: test strategy and mutation testing.

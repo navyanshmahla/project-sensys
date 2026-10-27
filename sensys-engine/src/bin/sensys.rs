@@ -1,5 +1,5 @@
 use sensys_engine::{
-    compile_incremental_plan_debug_json, compile_sensys_source_auto,
+    compile_incremental_plan_debug_json, compile_sensys_source,
     compile_physical_plan_debug_json, sha256_hex, to_canonical_cbor, to_debug_json,
     LoweringContext,
 };
@@ -91,7 +91,7 @@ fn compile(args: Vec<String>) -> Result<(), String> {
         environment_id,
     };
 
-    let compiled = compile_sensys_source_auto(&source, ctx).map_err(|err| err.to_string())?;
+    let compiled = compile_sensys_source(&source, ctx).map_err(|err| err.to_string())?;
     let artifact = match format {
         OutputFormat::Json => {
             to_debug_json(&compiled).map_err(|err| format!("failed to serialize JSON: {err}"))?
@@ -234,7 +234,7 @@ Defaults:
 
 Notes:
   cbor output is canonical CBOR and requires --out.
-  plan compiles SENSYS 2 into an unstable physical-plan debug report; it does not execute events.
+  plan compiles SENSYS 1 into an unstable physical-plan debug report; it does not execute events.
 "#
     .trim()
     .to_string()

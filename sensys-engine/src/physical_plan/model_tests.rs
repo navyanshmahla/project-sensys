@@ -274,3 +274,62 @@ fn every_fixture_compiles_and_decides_on_an_empty_history() {
         model.run(&Command::Replay);
     }
 }
+
+/// Command sequences that proptest once shrank failures to. The seeds were
+/// recorded before `Decide` had an `offset` and against an older source
+/// list, so each sequence runs against every source with a 1s offset.
+fn replay_on_every_source(commands: &[Command]) {
+    for text in sources() {
+        let mut model = Model::new(&text);
+        for command in commands {
+            model.run(command);
+        }
+        model.run(&Command::Replay);
+    }
+}
+
+fn row(risk: bool, customer: u64) -> Spec {
+    Spec {
+        risk,
+        customer,
+        amount: 0,
+        divisor: 1,
+        note: false,
+        failed: false,
+    }
+}
+
+#[test]
+fn decisions_after_a_four_second_gap() {
+    let decide = |jump| Command::Decide {
+        customer: 1,
+        jump,
+        offset: SECOND,
+        limit: 0,
+    };
+    replay_on_every_source(&[
+        Command::Append(row(true, 1), 0),
+        Command::Append(row(false, 0), 4 * SECOND),
+        decide(2),
+        decide(1),
+    ]);
+}
+
+#[test]
+fn single_risk_event() {
+    replay_on_every_source(&[Command::Append(row(true, 0), 0)]);
+}
+
+#[test]
+fn single_non_risk_event() {
+    replay_on_every_source(&[Command::Append(row(false, 0), 0)]);
+}
+
+#[test]
+fn batch_with_equal_timestamps() {
+    replay_on_every_source(&[Command::AppendBatch(vec![
+        (row(true, 0), 0),
+        (row(false, 0), SECOND),
+        (row(false, 0), SECOND),
+    ])]);
+}
