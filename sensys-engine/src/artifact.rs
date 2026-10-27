@@ -53,50 +53,34 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{
-        AgentRegistryIr, CompiledSenSysBundleIr, FieldSchemaIr, PolicyBundleIr, RuntimeDefaultsIr,
-        SchemaTypeIr, ToolRegistryIr,
-    };
+    use crate::{compile_sensys_v2_source, CompiledPolicyProgramIr, LoweringContext};
     use serde_json::Value;
 
-    fn bundle() -> CompiledSenSysBundleIr {
-        CompiledSenSysBundleIr {
-            tool_registry: ToolRegistryIr {
-                tools: vec![crate::ir::ToolSchemaIr {
-                    name: "send_refund".to_string(),
-                    args: vec![FieldSchemaIr {
-                        name: "case_id".to_string(),
-                        ty: SchemaTypeIr::String,
-                        optional: false,
-                    }],
-                    result: vec![],
-                }],
-            },
-            env_schema: None,
-            agent_registry: AgentRegistryIr { agent_ids: vec![] },
-            runtime_defaults: RuntimeDefaultsIr::default(),
-            policy_bundle: PolicyBundleIr {
+    fn program() -> CompiledPolicyProgramIr {
+        compile_sensys_v2_source(
+            "SENSYS 2 TOOL send_refund { ARGS { case_id: string } RESULT {} }",
+            LoweringContext {
                 policy_bundle_id: "bundle".to_string(),
                 version: "0.1.0".to_string(),
                 environment_id: "env".to_string(),
-                policies: vec![],
             },
-        }
+        )
+        .unwrap()
     }
 
     #[test]
     fn serializes_json_artifact() {
-        let bytes = to_debug_json(&bundle()).unwrap();
+        let bytes = to_debug_json(&program()).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
 
-        assert_eq!(value["policy_bundle"]["policy_bundle_id"], "bundle");
+        assert_eq!(value["bundle"]["policy_bundle_id"], "bundle");
     }
 
     #[test]
     fn schema_fields_serialize_type_key_not_ty() {
-        let bytes = to_debug_json(&bundle()).unwrap();
+        let bytes = to_debug_json(&program()).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
-        let field = &value["tool_registry"]["tools"][0]["args"][0];
+        let field = &value["tool_registry"][0]["args"][0];
 
         assert!(field.get("type").is_some());
         assert!(field.get("ty").is_none());
@@ -104,18 +88,18 @@ mod tests {
 
     #[test]
     fn canonical_cbor_is_deterministic() {
-        let first = to_canonical_cbor(&bundle()).unwrap();
-        let second = to_canonical_cbor(&bundle()).unwrap();
+        let first = to_canonical_cbor(&program()).unwrap();
+        let second = to_canonical_cbor(&program()).unwrap();
 
         assert_eq!(first, second);
     }
 
     #[test]
     fn canonical_cbor_round_trips() {
-        let bytes = to_canonical_cbor(&bundle()).unwrap();
-        let decoded: CompiledSenSysBundleIr = cbor2::de::from_slice(&bytes).unwrap();
+        let bytes = to_canonical_cbor(&program()).unwrap();
+        let decoded: CompiledPolicyProgramIr = cbor2::de::from_slice(&bytes).unwrap();
 
-        assert_eq!(decoded, bundle());
+        assert_eq!(decoded, program());
     }
 
     #[test]

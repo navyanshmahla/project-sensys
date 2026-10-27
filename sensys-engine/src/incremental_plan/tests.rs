@@ -8,7 +8,7 @@ use crate::optimizer::{
     search::{optimize, OptimizerOptions},
 };
 use crate::policy_ir::CompiledPolicyProgramIr;
-use crate::{compile_sensys_source_auto, CompiledSenSysArtifact, LoweringContext};
+use crate::{compile_sensys_v2_source, LoweringContext};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,9 +30,7 @@ fn source(body: &str) -> String {
 }
 
 fn compile(text: &str, optimized: bool) -> (CompiledPolicyProgramIr, ir::IncrementalDataflowPlan) {
-    let CompiledSenSysArtifact::V2(ir) = compile_sensys_source_auto(text, context()).unwrap() else {
-        panic!()
-    };
+    let ir = compile_sensys_v2_source(text, context()).unwrap();
     let logical = build_logical_plan(&ir).unwrap();
     let logical = if optimized {
         optimize(&logical, &OptimizerOptions::default())
@@ -317,13 +315,13 @@ fn debug_serialization_is_repeatable_and_leaves_canonical_ir_unchanged() {
         "LET rows = SELECT COUNT() FROM debit.COMPLETED AS r BEFORE event.step REQUIRE rows < 5",
     );
     let before =
-        crate::to_canonical_cbor(&compile_sensys_source_auto(&text, context()).unwrap()).unwrap();
+        crate::to_canonical_cbor(&compile_sensys_v2_source(&text, context()).unwrap()).unwrap();
     let a = debug::compile_incremental_plan_debug_json(&text, context()).unwrap();
     let b = debug::compile_incremental_plan_debug_json(&text, context()).unwrap();
     assert_eq!(a, b);
     assert_eq!(
         before,
-        crate::to_canonical_cbor(&compile_sensys_source_auto(&text, context()).unwrap()).unwrap()
+        crate::to_canonical_cbor(&compile_sensys_v2_source(&text, context()).unwrap()).unwrap()
     );
     assert!(debug::compile_incremental_plan_debug_json("tool a { args {} }", context()).is_err());
 }

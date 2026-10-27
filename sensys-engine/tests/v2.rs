@@ -2,8 +2,8 @@ use sensys_engine::policy_ir::{
     ExprIr, LiteralIr, RelationSourceIr, SelectModeIr, TemporalScopeIr, TypeIr,
 };
 use sensys_engine::{
-    compile_sensys_source_auto, compile_sensys_v2_source, is_sensys_v2_source, to_canonical_cbor,
-    to_debug_json, CompiledSenSysArtifact, LoweringContext,
+    compile_sensys_v2_source, is_sensys_v2_source, to_canonical_cbor, to_debug_json,
+    CompiledPolicyProgramIr, LoweringContext,
 };
 use proptest::prelude::*;
 use std::{fs, process::Command};
@@ -92,9 +92,8 @@ fn compiles_complete_v2_contract() {
 }
 
 #[test]
-fn auto_dispatches_v2_and_serializes_both_formats() {
-    let artifact = compile_sensys_source_auto(source(), ctx()).unwrap();
-    assert!(matches!(artifact, CompiledSenSysArtifact::V2(_)));
+fn serializes_both_formats() {
+    let artifact = compile_sensys_v2_source(source(), ctx()).unwrap();
     let json = to_debug_json(&artifact).unwrap();
     assert!(String::from_utf8(json)
         .unwrap()
@@ -102,7 +101,7 @@ fn auto_dispatches_v2_and_serializes_both_formats() {
     let a = to_canonical_cbor(&artifact).unwrap();
     let b = to_canonical_cbor(&artifact).unwrap();
     assert_eq!(a, b);
-    let decoded: CompiledSenSysArtifact = cbor2::de::from_slice(&a).unwrap();
+    let decoded: CompiledPolicyProgramIr = cbor2::de::from_slice(&a).unwrap();
     assert_eq!(decoded, artifact);
 }
 
@@ -289,7 +288,7 @@ proptest! {
     #[test]
     fn arbitrary_v2_source_never_panics(body in ".{0,300}") {
         let source=format!("SENSYS 2\n{body}");
-        let result=std::panic::catch_unwind(||compile_sensys_source_auto(&source,ctx()));
+        let result=std::panic::catch_unwind(||compile_sensys_v2_source(&source,ctx()));
         prop_assert!(result.is_ok());
     }
 }
