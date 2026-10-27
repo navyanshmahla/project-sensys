@@ -1,5 +1,5 @@
 //! Deterministic physical planning. This module describes programs and state;
-//! it neither processes EventIR nor implements a runtime kernel.
+//! it neither processes events nor implements a runtime.
 pub(crate) mod dataflow;
 pub(crate) mod debug;
 mod eligibility;

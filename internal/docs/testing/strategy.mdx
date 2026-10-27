@@ -13,19 +13,22 @@ Run the normal engine suite from `sensys-engine`:
 cargo test
 ```
 
-The integration tests are grouped by intent:
+The integration tests under `tests/`:
 
-- `cli.rs`: command-line behavior and artifact output
-- `pipeline.rs`: source-to-IR compilation, canonical CBOR, and hash stability
-- `semantic.rs`: schema, path, type, tool, env, and agent validation
-- `property.rs`: generated AST/source tests using `proptest`
-- `metamorphic.rs`: invariants that should hold across harmless source changes
-- `robustness.rs`: malformed inputs should return errors, not panics
+- `cli.rs`: command-line behavior, artifact output, and `sensys plan` reports
+- `frontend.rs`: source-to-PolicyIR compilation, validation errors, canonical
+  CBOR, and generated-source robustness (malformed input errors, never panics)
 
-For a heavier property run:
+Each compiler stage also has in-crate tests next to its code
+(`src/frontend/`, `src/logical_plan/`, `src/optimizer/`,
+`src/incremental_plan/`, `src/incremental_algebra/`, `src/physical_plan/`).
+The optimizer's tests check every rewrite against the reference evaluator in
+`src/optimizer/reference/`.
+
+For heavier property runs:
 
 ```bash
-PROPTEST_CASES=5000 cargo test --test property
+PROPTEST_CASES=5000 cargo test
 ```
 
 ## Physical Executor Tests
@@ -44,18 +47,6 @@ The physical-plan executor has three in-crate layers under
 - `report_tests.rs`: `#[ignore]`d release-mode wall-clock report, never a gate.
 
 See `internal/docs/physical-benchmarks.mdx` for the methodology and results.
-
-## Lean Model
-
-Run the formal model from `sensys-formal`:
-
-```bash
-lake build
-```
-
-The Lean model proves selected parser, validation, lowering, compiler, and
-runtime properties over a typed-token model. It is not yet a byte-for-byte proof
-that the Rust lexer/parser is equivalent to the Lean model.
 
 ## Mutation Testing
 

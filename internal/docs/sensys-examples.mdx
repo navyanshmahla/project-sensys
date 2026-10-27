@@ -1,0 +1,211 @@
+---
+title: "SenSys Examples"
+description: "Policy examples in the SenSys language, each compiled and planned by the current engine."
+---
+
+# SenSys Examples
+
+Every example here compiles with `sensys compile` and plans with `sensys plan`
+against the current engine. They share one set of declarations; each section
+shows one policy. The "Planner keeps" line is the state layout chosen by the
+physical planner, which is what bounds memory per decision.
+
+See [SenSys Language](/docs/sensys-syntax) for the full syntax.
+
+## Shared Declarations
+
+```sensys
+SENSYS 1
+
+TOOL verify_refund_candidate {
+  ARGS { case_id: string customer_id: string }
+  RESULT { eligible: boolean verification_id: string }
+}
+TOOL approve_refund {
+  ARGS { case_id: string }
+  RESULT { approved: boolean approval_id: string }
+}
+TOOL send_refund {
+  ARGS { case_id: string customer_id: string amount: number verification_id: string approval_id: string? }
+  RESULT { refund_id: string }
+}
+ENV {
+  daily_refund_limit: number = 1000
+  blocked_customers: array<string>
+}
+AGENTS { support_agent compliance_agent }
+RUNTIME {
+  UNMATCHED_TOOL: ALLOW
+  MAX_LATENESS: 30s
+}
+```
+
+## Refund Requires Verification
+
+A refund is allowed only if the latest verification for the same case and customer was eligible and matches the verification ID on the refund.
+
+```sensys
+POLICY refund_requires_verification {
+  DESCRIPTION "A refund needs an eligible verification for the same case and customer."
+  WHEN send_refund.PROPOSED
+
+  LET verification = SELECT LATEST v
+    FROM verify_refund_candidate.COMPLETED AS v
+    WHERE v.args.case_id == event.args.case_id
+    WHERE v.args.customer_id == event.args.customer_id
+    BEFORE event.step
+
+  REQUIRE verification EXISTS
+  REQUIRE verification.result.eligible
+  REQUIRE verification.result.verification_id == event.args.verification_id
+  ON PASS ALLOW
+  ON FAIL BLOCK
+}
+```
+
+Planner keeps: `latest_rows`: only the newest matching verification per key is kept.
+
+## High-Value Refund Needs Compliance Approval
+
+Refunds over 500 need an approval completed by the compliance agent for the same case. The trigger `WHERE` makes the policy skip smaller refunds entirely. The policy never blocks: a missing or mismatched approval, including a proposal without the optional `approval_id`, goes to a human.
+
+```sensys
+POLICY high_value_refund_requires_compliance {
+  WHEN send_refund.PROPOSED WHERE event.args.amount > 500
+
+  LET approval = SELECT LATEST a
+    FROM approve_refund.COMPLETED AS a
+    WHERE a.metadata.agent_id == "compliance_agent"
+    WHERE a.args.case_id == event.args.case_id
+    WHERE a.result.approved
+    BEFORE event.step
+
+  REQUIRE approval EXISTS
+  REQUIRE approval.result.approval_id == event.args.approval_id
+  ON PASS ALLOW
+  ON FAIL REQUIRE_HUMAN_APPROVAL
+  ON MISSING REQUIRE_HUMAN_APPROVAL
+}
+```
+
+Planner keeps: `latest_rows`.
+
+## Prevent Duplicate Refund
+
+Blocks a second refund for a case that already has a completed refund.
+
+```sensys
+POLICY prevent_duplicate_refund {
+  WHEN send_refund.PROPOSED
+
+  LET previous = SELECT FIRST r
+    FROM send_refund.COMPLETED AS r
+    WHERE r.args.case_id == event.args.case_id
+    BEFORE event.step
+
+  REQUIRE previous NOT EXISTS
+  ON PASS ALLOW
+  ON FAIL BLOCK
+}
+```
+
+Planner keeps: `hash_rows`: completed refunds indexed by case ID.
+
+## Daily Refund Cap per Customer
+
+The sum of a customer's completed refunds in the last 24 hours plus the proposed amount must stay within an environment limit. `SUM` over no rows is 0, so a first refund passes.
+
+```sensys
+POLICY daily_refund_cap {
+  WHEN send_refund.PROPOSED
+
+  LET refunded_today = SELECT SUM(r.args.amount)
+    FROM send_refund.COMPLETED AS r
+    WHERE r.args.customer_id == event.args.customer_id
+    WITHIN 24h
+
+  REQUIRE refunded_today + event.args.amount <= env.daily_refund_limit
+  ON PASS ALLOW
+  ON FAIL BLOCK
+}
+```
+
+Planner keeps: `windowed_aggregates`: a running sum per customer over the window. With `MAX_LATENESS` set, rows older than the window plus 30s are dropped.
+
+## Rate Limit and Failure Circuit Breaker
+
+At most 20 refunds a minute across the run, fewer than 3 failed refunds for this customer in the last 8 steps, and the customer is not on the blocked list.
+
+```sensys
+POLICY refund_rate_and_failure_breaker {
+  WHEN send_refund.PROPOSED
+
+  LET recent = SELECT COUNT()
+    FROM send_refund.COMPLETED AS r
+    WITHIN 1m
+
+  LET failures = SELECT COUNT()
+    FROM send_refund.FAILED AS f
+    WHERE f.args.customer_id == event.args.customer_id
+    WITHIN 8 STEPS
+
+  REQUIRE recent < 20
+  REQUIRE failures < 3
+  REQUIRE event.args.customer_id NOT IN env.blocked_customers
+  ON PASS ALLOW
+  ON FAIL BLOCK
+}
+```
+
+Planner keeps: Two `windowed_aggregates` states: one time window, one step window.
+
+## Refund Cooldown
+
+Warns when a customer gets a second refund within 15 minutes of the last one. `NOT EXISTS OR ...` keeps the first refund from evaluating a missing timestamp.
+
+```sensys
+POLICY refund_cooldown {
+  WHEN send_refund.PROPOSED
+
+  LET last = SELECT LATEST r
+    FROM send_refund.COMPLETED AS r
+    WHERE r.args.customer_id == event.args.customer_id
+    BEFORE event.step
+
+  REQUIRE last NOT EXISTS OR event.metadata.timestamp - last.metadata.timestamp >= 15m
+  ON PASS ALLOW
+  ON FAIL WARN
+}
+```
+
+Planner keeps: `latest_rows`.
+
+## Join, Group and Quantify
+
+Joins refunds to eligible verifications of the same case in the last 24 hours, groups the result per customer, and checks every group. The second binding reads the first one (`FROM verified AS x`).
+
+```sensys
+POLICY verified_refunds_per_customer {
+  WHEN send_refund.PROPOSED
+
+  LET verified = SELECT ALL { customer: r.args.customer_id amount: r.args.amount }
+    FROM send_refund.COMPLETED AS r
+    JOIN verify_refund_candidate.COMPLETED AS v ON v.args.case_id == r.args.case_id
+    WHERE v.result.eligible
+    WITHIN 24h
+
+  LET totals = SELECT ALL { customer: x.customer total: SUM(x.amount) refunds: COUNT() }
+    FROM verified AS x
+    GROUP BY x.customer
+    HAVING COUNT() > 1
+    ORDER BY SUM(x.amount) DESC
+
+  REQUIRE ALL(t IN totals, t.total <= env.daily_refund_limit)
+  REQUIRE NONE(t IN totals, t.refunds > 5)
+  ON PASS ALLOW
+  ON FAIL REQUIRE_HUMAN_APPROVAL
+  ON ERROR BLOCK
+}
+```
+
+Planner keeps: Two `ordered_rows` states, one per joined stream.
