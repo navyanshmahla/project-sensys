@@ -216,7 +216,9 @@ record such as `{ customer: r.args.customer_id total: SUM(r.args.amount) }`.
 | `WITHIN 12 STEPS` | Rows from the last 12 steps |
 | `WITHIN 24h` | Rows whose timestamp is within 24 hours of the proposal |
 
-Duration units: `ns`, `us`, `ms`, `s`, `m`, `h`, `d`.
+Duration units: `ns`, `us`, `ms`, `s`, `m`, `h`, `d`. A decimal is allowed when
+the result is a whole number of nanoseconds: `1.5s` is 1500000000ns, `1.5ns`
+is an error.
 
 A scope after the query applies to all of its raw tool streams; a scope after
 one `FROM`/`JOIN` source applies to that source only. A query reading only

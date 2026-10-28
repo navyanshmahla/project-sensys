@@ -34,6 +34,7 @@ pub fn lower_sensys(
         .runtime
         .as_ref()
         .map(lower_runtime)
+        .transpose()?
         .unwrap_or_else(default_runtime);
     let tools = ast
         .tools
@@ -259,10 +260,7 @@ fn lower_temporal(
             Ok(TemporalScopeIr::WithinSteps { steps: *steps })
         }
         TemporalScopeAst::WithinDuration { literal, span } => Ok(TemporalScopeIr::WithinDuration {
-            nanoseconds: duration_ns(literal).ok_or_else(|| LowerError {
-                message: format!("invalid duration `{literal}`"),
-                span: *span,
-            })?,
+            nanoseconds: duration_ns(literal, *span)?,
         }),
     }
 }
@@ -277,10 +275,7 @@ fn lower_expr(e: &ExprAst, model: &SemanticModel) -> Result<ExprIr, LowerError> 
                 LiteralAst::Number(n) => LiteralIr::Number(exact(n, false, e.span)?),
                 LiteralAst::Percentage(n) => LiteralIr::Number(exact(n, true, e.span)?),
                 LiteralAst::Duration(d) => LiteralIr::Duration {
-                    nanoseconds: duration_ns(d).ok_or_else(|| LowerError {
-                        message: format!("invalid duration `{d}`"),
-                        span: e.span,
-                    })?,
+                    nanoseconds: duration_ns(d, e.span)?,
                 },
             },
         },
@@ -404,10 +399,17 @@ fn exact(
         denominator: denominator.to_string(),
     })
 }
-fn duration_ns(text: &str) -> Option<String> {
-    let split = text.find(|c: char| !c.is_ascii_digit())?;
-    let value = text[..split].parse::<BigInt>().ok()?;
-    let factor = match &text[split..].to_ascii_lowercase()[..] {
+/// Exact nanoseconds for `<digits>[.<digits>]<unit>`. A fraction is allowed
+/// only when the result is a whole number of nanoseconds (`1.5s`, not `1.5ns`).
+fn duration_ns(text: &str, span: crate::span::SourceSpan) -> Result<String, LowerError> {
+    let invalid = || LowerError {
+        message: format!("invalid duration `{text}`"),
+        span,
+    };
+    let split = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .ok_or_else(invalid)?;
+    let factor = match &text[split..] {
         "ns" => BigInt::from(1u8),
         "us" => BigInt::from(1_000u64),
         "ms" => BigInt::from(1_000_000u64),
@@ -415,9 +417,24 @@ fn duration_ns(text: &str) -> Option<String> {
         "m" => BigInt::from(60_000_000_000u64),
         "h" => BigInt::from(3_600_000_000_000u64),
         "d" => BigInt::from(86_400_000_000_000u64),
-        _ => return None,
+        _ => return Err(invalid()),
     };
-    Some((value * factor).to_string())
+    let (whole, fraction) = text[..split].split_once('.').unwrap_or((&text[..split], ""));
+    if whole.is_empty() || fraction.contains('.') {
+        return Err(invalid());
+    }
+    let digits = format!("{whole}{fraction}")
+        .parse::<BigInt>()
+        .map_err(|_| invalid())?;
+    let (nanoseconds, remainder) =
+        (digits * factor).div_rem(&BigInt::from(10u8).pow(fraction.len() as u32));
+    if !remainder.is_zero() {
+        return Err(LowerError {
+            message: format!("duration `{text}` is not a whole number of nanoseconds"),
+            span,
+        });
+    }
+    Ok(nanoseconds.to_string())
 }
 fn lower_fields(
     fields: &[FieldDeclAst],
@@ -489,14 +506,18 @@ fn lower_semantic_type(t: &SemanticType) -> TypeIr {
         },
     }
 }
-fn lower_runtime(r: &RuntimeDeclAst) -> RuntimeDefaultsIr {
-    RuntimeDefaultsIr {
+fn lower_runtime(r: &RuntimeDeclAst) -> Result<RuntimeDefaultsIr, LowerError> {
+    Ok(RuntimeDefaultsIr {
         unmatched_tool: decision(r.unmatched_tool),
         malformed_event: decision(r.malformed_event),
         missing_value: decision(r.missing_value),
         evaluation_error: decision(r.evaluation_error),
-        max_lateness: r.max_lateness.as_deref().and_then(duration_ns),
-    }
+        max_lateness: r
+            .max_lateness
+            .as_deref()
+            .map(|d| duration_ns(d, r.span))
+            .transpose()?,
+    })
 }
 fn default_runtime() -> RuntimeDefaultsIr {
     RuntimeDefaultsIr {

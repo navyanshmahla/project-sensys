@@ -322,3 +322,32 @@ fn runtime_max_lateness_is_optional_and_lowers_to_nanoseconds() {
     let bad = with.replace("MAX_LATENESS: 30s", "MAX_LATENESS: BLOCK");
     assert!(compile_sensys_source(&bad, ctx()).is_err());
 }
+
+#[test]
+fn decimal_durations_lower_exactly_and_are_never_dropped() {
+    let lateness = |d: &str| {
+        source().replace(
+            "EVALUATION_ERROR: BLOCK",
+            &format!("EVALUATION_ERROR: BLOCK\n  MAX_LATENESS: {d}"),
+        )
+    };
+    let artifact = compile_sensys_source(&lateness("1.5s"), ctx()).unwrap();
+    assert_eq!(artifact.runtime.max_lateness.as_deref(), Some("1500000000"));
+    let artifact = compile_sensys_source(&lateness("0.25ms"), ctx()).unwrap();
+    assert_eq!(artifact.runtime.max_lateness.as_deref(), Some("250000"));
+    for bad in ["1.5ns", "0.0001us"] {
+        assert!(compile_sensys_source(&lateness(bad), ctx())
+            .unwrap_err()
+            .to_string()
+            .contains("not a whole number of nanoseconds"));
+    }
+
+    let window = source().replace("WITHIN 24h", "WITHIN 1.5h");
+    let artifact = compile_sensys_source(&window, ctx()).unwrap();
+    assert!(matches!(
+        artifact.bundle.policies[0].bindings[1].query.temporal,
+        Some(TemporalScopeIr::WithinDuration { ref nanoseconds }) if nanoseconds == "5400000000000"
+    ));
+    let window = source().replace("WITHIN 24h", "WITHIN 0.5ns");
+    assert!(compile_sensys_source(&window, ctx()).is_err());
+}
