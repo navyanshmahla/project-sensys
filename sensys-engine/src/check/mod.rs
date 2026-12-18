@@ -13,6 +13,7 @@
 mod atoms;
 mod domain;
 mod formula;
+mod lint;
 mod questions;
 mod report;
 mod source;

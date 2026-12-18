@@ -7,7 +7,7 @@ pub use lower::*;
 pub use parser::*;
 pub use semantic::*;
 
-use crate::diagnostic::ParseError;
+use crate::diagnostic::{Diagnostic, ParseError};
 use crate::policy_ir::CompiledPolicyProgramIr;
 use std::fmt;
 
@@ -41,6 +41,29 @@ impl From<SemanticError> for CompileError {
 impl From<LowerError> for CompileError {
     fn from(v: LowerError) -> Self {
         Self::Lower(v)
+    }
+}
+
+/// Compiles a source, reporting every error found: all parse errors (with
+/// recovery between declarations), or else the first error of each policy.
+pub fn compile_sensys_diagnostics(
+    source: &str,
+    ctx: LoweringContext,
+) -> Result<CompiledPolicyProgramIr, Vec<Diagnostic>> {
+    let ast = parse_sensys_all(source).map_err(|e| e.into_iter().map(Diagnostic::from).collect::<Vec<_>>())?;
+    let validated =
+        validate_sensys_all(ast).map_err(|e| e.into_iter().map(Diagnostic::from).collect::<Vec<_>>())?;
+    lower_sensys(validated, ctx).map_err(|e| vec![Diagnostic::from(e)])
+}
+
+impl CompileError {
+    /// The error as a renderable diagnostic.
+    pub fn diagnostic(&self) -> Diagnostic {
+        match self {
+            Self::Parse(e) => e.clone().into(),
+            Self::Semantic(e) => e.clone().into(),
+            Self::Lower(e) => e.clone().into(),
+        }
     }
 }
 

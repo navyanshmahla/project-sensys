@@ -21,6 +21,12 @@ pub enum FindingKind {
     NeverFails,
     /// `ON PASS` and `ON FAIL` give the same decision.
     OutcomeIgnored,
+    /// No policy mentions a tool and `RUNTIME.UNMATCHED_TOOL` is ALLOW.
+    UnguardedTool,
+    /// `agent_id` is compared with an ID that `AGENTS` does not list.
+    UnknownAgent,
+    /// A `LET` binding is never read.
+    UnusedBinding,
 }
 
 impl FindingKind {
@@ -33,6 +39,9 @@ impl FindingKind {
             Self::ConflictingPolicies => "conflicting-policies",
             Self::NeverFails => "never-fails",
             Self::OutcomeIgnored => "outcome-ignored",
+            Self::UnguardedTool => "unguarded-tool",
+            Self::UnknownAgent => "unknown-agent",
+            Self::UnusedBinding => "unused-binding",
         }
     }
 
@@ -41,9 +50,9 @@ impl FindingKind {
     /// another policy. 3: part of it is redundant.
     pub fn tier(self) -> u8 {
         match self {
-            Self::DeadPolicy | Self::DuplicatePolicy | Self::CoveredPolicy => 1,
-            Self::NeverPasses | Self::ConflictingPolicies => 2,
-            Self::NeverFails | Self::OutcomeIgnored => 3,
+            Self::DeadPolicy | Self::DuplicatePolicy | Self::CoveredPolicy | Self::UnguardedTool => 1,
+            Self::NeverPasses | Self::ConflictingPolicies | Self::UnknownAgent => 2,
+            Self::NeverFails | Self::OutcomeIgnored | Self::UnusedBinding => 3,
         }
     }
 }
@@ -102,7 +111,8 @@ impl CheckReport {
             out.push_str(&f.message);
             out.push('\n');
             for s in &f.sources {
-                out.push_str(&format!("{indent}  --> {}:{} {}: {}\n", s.line, s.column, s.policy, s.text));
+                let who = if s.policy.is_empty() { String::new() } else { format!("{}: ", s.policy) };
+                out.push_str(&format!("{indent}  --> {}:{} {who}{}\n", s.line, s.column, s.text));
             }
         }
         if self.findings.is_empty() {

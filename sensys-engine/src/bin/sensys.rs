@@ -1,5 +1,5 @@
 use sensys_engine::{
-    compile_incremental_plan_debug_json, compile_sensys_source,
+    compile_incremental_plan_debug_json, compile_sensys_diagnostics, render_diagnostics,
     compile_physical_plan_debug_json, sha256_hex, to_canonical_cbor, to_debug_json,
     LoweringContext,
 };
@@ -40,7 +40,7 @@ fn run() -> Result<i32, String> {
 }
 
 fn check(args: Vec<String>) -> Result<i32, String> {
-    use sensys_engine::check::check_sensys_source;
+    use sensys_engine::check::check_compiled;
     let mut input = None;
     let mut json = false;
     let mut index = 0;
@@ -71,14 +71,15 @@ fn check(args: Vec<String>) -> Result<i32, String> {
     let input = input.ok_or_else(usage)?;
     let source = fs::read_to_string(&input)
         .map_err(|err| format!("failed to read `{}`: {err}", input.display()))?;
-    let report = check_sensys_source(
-        &source,
-        LoweringContext {
-            policy_bundle_id: infer_bundle_id(&input),
-            version: "0.1.0".into(),
-            environment_id: "default".into(),
-        },
-    )?;
+    let ctx = LoweringContext {
+        policy_bundle_id: infer_bundle_id(&input),
+        version: "0.1.0".into(),
+        environment_id: "default".into(),
+    };
+    let Some(compiled) = compile_or_report(&source, &input, ctx) else {
+        return Ok(1);
+    };
+    let report = check_compiled(&compiled, &source);
     if json {
         let bytes = serde_json::to_string_pretty(&report).map_err(|err| err.to_string())?;
         println!("{bytes}");
@@ -86,6 +87,18 @@ fn check(args: Vec<String>) -> Result<i32, String> {
         print!("{}", report.render_text());
     }
     Ok(if report.findings.is_empty() { 0 } else { 2 })
+}
+
+/// Compiles `source`, or prints every error (rustc-style, to stderr) and
+/// returns `None`.
+fn compile_or_report(source: &str, path: &Path, ctx: LoweringContext) -> Option<sensys_engine::CompiledPolicyProgramIr> {
+    match compile_sensys_diagnostics(source, ctx) {
+        Ok(compiled) => Some(compiled),
+        Err(diagnostics) => {
+            eprint!("{}", render_diagnostics(&diagnostics, source, &path.display().to_string()));
+            None
+        }
+    }
 }
 
 fn compile(args: Vec<String>) -> Result<i32, String> {
@@ -150,7 +163,10 @@ fn compile(args: Vec<String>) -> Result<i32, String> {
         environment_id,
     };
 
-    let compiled = compile_sensys_source(&source, ctx).map_err(|err| err.to_string())?;
+    let compiled = match compile_or_report(&source, &input, ctx) {
+        Some(compiled) => compiled,
+        None => return Ok(1),
+    };
     // Warnings go to stderr so the artifact on stdout stays machine-readable.
     let warnings = sensys_engine::check::check_compiled(&compiled, &source);
     if !warnings.findings.is_empty() {
@@ -304,8 +320,10 @@ Defaults:
 Notes:
   cbor output is canonical CBOR and requires --out.
   plan compiles SENSYS 1 into an unstable physical-plan debug report; it does not execute events.
+  errors are printed to stderr with the source line and suggestions; they exit 1.
   compile prints policy warnings (dead, covered, never-passing, never-failing, conflicting or duplicate
-  policies) to stderr; with --deny-warnings it exits 1 and writes no artifact when there are any.
+  policies; unguarded tools, unknown agents, unused bindings) to stderr; with --deny-warnings it exits 1
+  and writes no artifact when there are any.
   check prints only the warnings (text or json) and exits 2 when there are any.
 "#
     .trim()

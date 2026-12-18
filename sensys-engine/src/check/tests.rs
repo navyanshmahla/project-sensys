@@ -231,6 +231,82 @@ POLICY b { WHEN send_refund.PROPOSED WHERE event.args.urgent ON PASS WARN ON FAI
     ));
 }
 
+// ---- Language warnings. ----
+
+fn check_with(decls: &str, policies: &str) -> CheckReport {
+    let source = format!("{decls}{policies}");
+    let program = compile_sensys_source(&source, ctx()).unwrap_or_else(|e| panic!("{e}\n{source}"));
+    check_compiled(&program, &source)
+}
+
+#[test]
+fn unused_binding() {
+    let r = check(
+        r#"POLICY p { WHEN send_refund.PROPOSED
+  LET n = SELECT COUNT() FROM lookup.COMPLETED AS q
+  REQUIRE event.args.amount > 5 ON PASS ALLOW ON FAIL BLOCK }"#,
+    );
+    only(&r, FindingKind::UnusedBinding, &["p"]);
+    assert_eq!(r.findings[0].sources[0].text, "LET n = SELECT COUNT() FROM lookup.COMPLETED AS q");
+    // Read by a requirement, by another binding's source, or in a query.
+    quiet(&check(
+        r#"POLICY p { WHEN send_refund.PROPOSED
+  LET rows = SELECT ALL q FROM lookup.COMPLETED AS q
+  LET last = SELECT FIRST r FROM rows AS r
+  LET cut = SELECT COUNT() FROM lookup.COMPLETED AS q
+  LET n = SELECT COUNT() FROM lookup.COMPLETED AS q WHERE q.result.hits > cut
+  REQUIRE last EXISTS REQUIRE n > 0 ON PASS ALLOW ON FAIL BLOCK }"#,
+    ));
+}
+
+#[test]
+fn unknown_agent() {
+    let decls = "SENSYS 1\nTOOL pay { ARGS { amount: number } }\nAGENTS { support_bot billing_bot }\n";
+    let r = check_with(
+        decls,
+        r#"POLICY p { WHEN pay.PROPOSED WHERE event.metadata.agent_id == "suport_bot"
+  REQUIRE event.args.amount > 0 ON PASS ALLOW ON FAIL BLOCK }
+POLICY q { WHEN pay.PROPOSED REQUIRE event.metadata.agent_id IN ["billing_bot", "ops"] ON PASS ALLOW ON FAIL BLOCK }"#,
+    );
+    // `p` and `q` also conflict (no agent is in both); only agents matter here.
+    let got: Vec<(FindingKind, &str)> = r
+        .findings
+        .iter()
+        .filter(|f| f.kind == FindingKind::UnknownAgent)
+        .map(|f| (f.kind, f.message.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (FindingKind::UnknownAgent, r#"`p` compares agent_id with "suport_bot", which is not in AGENTS; did you mean "support_bot"?"#),
+            (FindingKind::UnknownAgent, r#"`q` compares agent_id with "ops", which is not in AGENTS; AGENTS lists support_bot, billing_bot"#),
+        ],
+        "{}",
+        r.render_text()
+    );
+    // Known IDs, and programs without AGENTS, are fine.
+    quiet(&check_with(
+        decls,
+        r#"POLICY p { WHEN pay.PROPOSED REQUIRE event.metadata.agent_id != "billing_bot" ON PASS ALLOW ON FAIL BLOCK }"#,
+    ));
+    quiet(&check(r#"POLICY p { WHEN send_refund.PROPOSED REQUIRE event.metadata.agent_id == "anyone" ON PASS ALLOW ON FAIL BLOCK }"#));
+}
+
+#[test]
+fn unguarded_tool() {
+    let decls = |runtime: &str| {
+        format!("SENSYS 1\nTOOL pay {{ ARGS {{ amount: number }} }}\nTOOL lookup {{ ARGS {{ q: string }} }}\nTOOL wipe {{ }}\n{runtime}")
+    };
+    let policy = r#"POLICY p { WHEN pay.PROPOSED LET n = SELECT COUNT() FROM lookup.COMPLETED AS l
+  REQUIRE n > 0 ON PASS ALLOW ON FAIL BLOCK }"#;
+    // `lookup` is read as history, so leaving it to UNMATCHED_TOOL is deliberate.
+    let r = check_with(&decls("RUNTIME { UNMATCHED_TOOL: ALLOW }\n"), policy);
+    only(&r, FindingKind::UnguardedTool, &[]);
+    assert_eq!(r.findings[0].tool, "wipe");
+    assert!(r.render_text().contains("--> 4:1 TOOL wipe { }"), "{}", r.render_text());
+    quiet(&check_with(&decls(""), policy));
+}
+
 // ---- Silence when unsure. ----
 
 #[test]
@@ -619,7 +695,11 @@ fn assert_sound(policies: &str, seed: u64) {
                         let d = |id: &str| eval.policies[index(id)].decision.map(severity);
                         d(&p[0]).is_none() || d(&p[1]) >= d(&p[0])
                     }
-                    FindingKind::OutcomeIgnored | FindingKind::DuplicatePolicy => true,
+                    FindingKind::OutcomeIgnored
+                    | FindingKind::DuplicatePolicy
+                    | FindingKind::UnguardedTool
+                    | FindingKind::UnknownAgent
+                    | FindingKind::UnusedBinding => true,
                 };
                 assert!(ok, "{} contradicted (tool {t}) by {input:#?}\n{eval:#?}", f.kind.label());
             }

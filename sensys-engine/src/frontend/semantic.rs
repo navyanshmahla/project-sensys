@@ -2,28 +2,8 @@ use super::ast::*;
 use crate::span::SourceSpan;
 use crate::policy_ir::PathRootIr;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fmt;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct SemanticError {
-    pub message: String,
-    pub span: SourceSpan,
-}
-
-impl SemanticError {
-    fn new(message: impl Into<String>, span: SourceSpan) -> Self {
-        Self {
-            message: message.into(),
-            span,
-        }
-    }
-}
-impl fmt::Display for SemanticError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at {:?}", self.message, self.span)
-    }
-}
-impl std::error::Error for SemanticError {}
+pub use crate::diagnostic::SemanticError;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SemanticType {
@@ -53,7 +33,22 @@ pub struct ValidatedProgram {
 }
 
 pub fn validate_sensys(ast: ProgramAst) -> Result<ValidatedProgram, SemanticError> {
-    Analyzer::new(&ast)?.validate(ast)
+    validate_sensys_all(ast).map_err(|mut errors| errors.remove(0))
+}
+
+/// Validates every declaration and policy, collecting the first error of each
+/// (at most `MAX_ERRORS`).
+pub fn validate_sensys_all(ast: ProgramAst) -> Result<ValidatedProgram, Vec<SemanticError>> {
+    let (analyzer, mut errors) = Analyzer::new(&ast);
+    match analyzer.validate(ast) {
+        Ok(program) if errors.is_empty() => Ok(program),
+        Ok(_) => Err(errors),
+        Err(more) => {
+            errors.extend(more);
+            errors.truncate(super::parser::MAX_ERRORS);
+            Err(errors)
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -68,6 +63,10 @@ struct Analyzer {
     expression_types: HashMap<NodeId, SemanticType>,
     path_roots: HashMap<NodeId, PathRootIr>,
     binding_types: BTreeMap<(String, String), SemanticType>,
+    /// Every `LET` of the policy being validated, in order.
+    policy_lets: Vec<String>,
+    /// Query aliases of the policy being validated, with their binding.
+    policy_aliases: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -79,56 +78,71 @@ struct Scope {
 }
 
 impl Analyzer {
-    fn new(ast: &ProgramAst) -> Result<Self, SemanticError> {
+    /// The program's declarations, and every duplicate found among them.
+    fn new(ast: &ProgramAst) -> (Self, Vec<SemanticError>) {
+        let mut errors = Vec::new();
         let mut tools = BTreeMap::new();
         for tool in &ast.tools {
             if tools.contains_key(&tool.name) {
-                return Err(SemanticError::new(
-                    format!("duplicate tool `{}`", tool.name),
-                    tool.span,
-                ));
+                errors.push(SemanticError::new(format!("duplicate tool `{}`", tool.name), tool.span));
+                continue;
             }
-            let args = fields_type(&tool.args)?;
-            let result = fields_type(&tool.result)?;
+            let args = fields_type(&tool.args).unwrap_or_else(|e| {
+                errors.push(e);
+                SemanticType::Object(BTreeMap::new())
+            });
+            let result = fields_type(&tool.result).unwrap_or_else(|e| {
+                errors.push(e);
+                SemanticType::Object(BTreeMap::new())
+            });
             tools.insert(tool.name.clone(), ToolType { args, result });
         }
         let env = match &ast.env {
-            Some(e) => fields_type(&e.fields)?,
+            Some(e) => fields_type(&e.fields).unwrap_or_else(|e| {
+                errors.push(e);
+                SemanticType::Object(BTreeMap::new())
+            }),
             None => SemanticType::Object(BTreeMap::new()),
         };
         if let Some(agents) = &ast.agents {
             let mut seen = BTreeSet::new();
             for id in &agents.agent_ids {
                 if !seen.insert(id) {
-                    return Err(SemanticError::new(
-                        format!("duplicate agent `{id}`"),
-                        agents.span,
-                    ));
+                    errors.push(SemanticError::new(format!("duplicate agent `{id}`"), agents.span));
                 }
             }
         }
         let mut ids = BTreeSet::new();
         for p in &ast.policies {
             if !ids.insert(&p.id) {
-                return Err(SemanticError::new(
-                    format!("duplicate policy `{}`", p.id),
-                    p.span,
-                ));
+                errors.push(SemanticError::new(format!("duplicate policy `{}`", p.id), p.span));
             }
         }
-        Ok(Self {
+        let analyzer = Self {
             tools,
             env,
             expression_types: HashMap::new(),
             path_roots: HashMap::new(),
             binding_types: BTreeMap::new(),
-        })
+            policy_lets: Vec::new(),
+            policy_aliases: BTreeMap::new(),
+        };
+        (analyzer, errors)
     }
 
-    fn validate(mut self, ast: ProgramAst) -> Result<ValidatedProgram, SemanticError> {
-        self.validate_defaults(&ast)?;
+    /// Checks defaults and every policy; a policy stops at its first error.
+    fn validate(mut self, ast: ProgramAst) -> Result<ValidatedProgram, Vec<SemanticError>> {
+        let mut errors = Vec::new();
+        if let Err(e) = self.validate_defaults(&ast) {
+            errors.push(e);
+        }
         for policy in &ast.policies {
-            self.validate_policy(policy)?;
+            if let Err(e) = self.validate_policy(policy) {
+                errors.push(e);
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors);
         }
         Ok(ValidatedProgram {
             ast,
@@ -161,6 +175,17 @@ impl Analyzer {
     }
 
     fn validate_policy(&mut self, policy: &PolicyAst) -> Result<(), SemanticError> {
+        self.policy_lets = policy.bindings.iter().map(|b| b.name.clone()).collect();
+        self.policy_aliases = policy
+            .bindings
+            .iter()
+            .flat_map(|b| {
+                let q = &b.query;
+                std::iter::once(&q.from)
+                    .chain(q.joins.iter().map(|j| &j.relation))
+                    .map(move |r| (r.alias.clone(), b.name.clone()))
+            })
+            .collect();
         let tool = self
             .tools
             .get(&policy.trigger.tool)
@@ -170,6 +195,10 @@ impl Analyzer {
                     format!("unknown trigger tool `{}`", policy.trigger.tool),
                     policy.trigger.span,
                 )
+                .maybe_help(crate::diagnostic::suggestion(
+                    &policy.trigger.tool,
+                    self.tools.keys().map(String::as_str),
+                ))
             })?;
         let mut scope = Scope {
             event: Some(event_type(&tool, HistoricalStatusAst::Proposed)),
@@ -378,16 +407,26 @@ impl Analyzer {
                     ));
                 }
                 let tool_ty = self.tools.get(tool).ok_or_else(|| {
-                    SemanticError::new(format!("unknown tool `{tool}`"), relation.span)
+                    SemanticError::new(format!("unknown tool `{tool}`"), relation.span).maybe_help(
+                        crate::diagnostic::suggestion(tool, self.tools.keys().map(String::as_str)),
+                    )
                 })?;
                 Ok((event_type(tool_ty, *status), true))
             }
             RelationSourceAst::Binding { name } => {
                 let ty = outer.bindings.get(name).ok_or_else(|| {
-                    SemanticError::new(
+                    let error = SemanticError::new(
                         format!("unknown or forward binding `{name}`"),
                         relation.span,
-                    )
+                    );
+                    if self.policy_lets.contains(name) {
+                        error.help(format!("`{name}` is declared later; move its LET above this one"))
+                    } else {
+                        error.maybe_help(crate::diagnostic::suggestion(
+                            name,
+                            outer.bindings.keys().map(String::as_str),
+                        ))
+                    }
                 })?;
                 match base(ty) {
                     SemanticType::Array(item) => Ok(((**item).clone(), false)),
@@ -607,17 +646,18 @@ impl Analyzer {
         } else if let Some(t) = scope.variables.get(root) {
             (t.clone(), PathRootIr::Variable(root.clone()))
         } else {
-            return Err(SemanticError::new(
-                format!("unknown path root `{root}`"),
-                span,
-            ));
+            return Err(self.unknown_root(root, scope, span));
         };
-        for segment in &parts[1..] {
+        for (i, segment) in parts.iter().enumerate().skip(1) {
             let was_optional = matches!(ty, SemanticType::Optional(_));
             let current = base(&ty);
             ty = match current {
                 SemanticType::Object(fields) => fields.get(segment).cloned().ok_or_else(|| {
-                    SemanticError::new(format!("unknown field `{segment}`"), span)
+                    SemanticError::new(
+                        format!("unknown field `{segment}` in `{}`", parts[..i].join(".")),
+                        span,
+                    )
+                    .maybe_help(crate::diagnostic::suggestion(segment, fields.keys().map(String::as_str)))
                 })?,
                 SemanticType::Any => SemanticType::Any,
                 _ => {
@@ -633,6 +673,30 @@ impl Analyzer {
         }
         self.path_roots.insert(id, root_ir);
         Ok(ty)
+    }
+}
+
+impl Analyzer {
+    /// `unknown name`, explaining aliases used outside their query and
+    /// bindings used before their LET, else suggesting a visible name.
+    fn unknown_root(&self, root: &str, scope: &Scope, span: SourceSpan) -> SemanticError {
+        let error = SemanticError::new(format!("unknown name `{root}`"), span);
+        if let Some(binding) = self.policy_aliases.get(root) {
+            return error.help(format!(
+                "`{root}` is an alias of the query for `{binding}`; it is only visible inside that query"
+            ));
+        }
+        if self.policy_lets.iter().any(|l| l == root) {
+            return error.help(format!("`{root}` is declared later; move its LET above this use"));
+        }
+        let mut visible: Vec<&str> = vec!["env"];
+        if scope.event.is_some() {
+            visible.push("event");
+        }
+        visible.extend(scope.aliases.keys().map(String::as_str));
+        visible.extend(scope.bindings.keys().map(String::as_str));
+        visible.extend(scope.variables.keys().map(String::as_str));
+        error.maybe_help(crate::diagnostic::suggestion(root, visible))
     }
 }
 

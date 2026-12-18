@@ -366,3 +366,25 @@ fn compile_deny_warnings_fails_without_writing_output() {
     assert!(dest.exists());
 }
 
+#[test]
+fn compile_errors_render_with_source_and_suggestions() {
+    let source = unique_temp_path("typos.sensys");
+    fs::write(
+        &source,
+        "SENSYS 1\nTOOL pay { ARGS { amount: number } }\n\
+         POLICY p { WHEN pay.PROPOSED REQUIRE event.args.ammount > 5 ON PASS ALLOW ON FAIL BLOCK }\n\
+         POLICY q { WHEN pya.PROPOSED REQUIRE event.args.amount > 5 ON PASS ALLOW ON FAIL BLOCK }\n",
+    )
+    .unwrap();
+    for command in ["compile", "check"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sensys")).arg(command).arg(&source).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let err = stderr(&output);
+        assert!(err.contains("error: unknown field `ammount` in `event.args`"), "{err}");
+        assert!(err.contains("3 | POLICY p { WHEN pay.PROPOSED REQUIRE event.args.ammount > 5"), "{err}");
+        assert!(err.contains("= help: did you mean `amount`?"), "{err}");
+        assert!(err.contains("error: unknown trigger tool `pya`"), "{err}");
+        assert!(err.contains("(2 errors)"), "{err}");
+        assert!(output.stdout.is_empty());
+    }
+}

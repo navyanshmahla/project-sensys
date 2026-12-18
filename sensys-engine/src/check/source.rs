@@ -12,10 +12,12 @@ struct PolicySource {
     requirements: Vec<SourceRef>,
     on_pass: SourceRef,
     on_fail: SourceRef,
+    bindings: BTreeMap<String, SourceRef>,
 }
 
 pub(crate) struct Sources {
     policies: BTreeMap<String, PolicySource>,
+    tools: BTreeMap<String, SourceRef>,
 }
 
 impl Sources {
@@ -37,10 +39,24 @@ impl Sources {
                     requirements: p.requirements.iter().map(|r| at(r.span, "REQUIRE ")).collect(),
                     on_pass: at(p.effects.on_pass_span, ""),
                     on_fail: at(p.effects.on_fail_span, ""),
+                    bindings: p.bindings.iter().map(|b| (b.name.clone(), at(b.span, ""))).collect(),
                 },
             );
         }
-        Some(Self { policies })
+        let tools = ast
+            .tools
+            .iter()
+            .map(|t| {
+                let r = SourceRef {
+                    policy: String::new(),
+                    line: t.span.line,
+                    column: t.span.column,
+                    text: excerpt(source, t.span),
+                };
+                (t.name.clone(), r)
+            })
+            .collect();
+        Some(Self { policies, tools })
     }
 
     pub fn refs(&self, policy: &str, filters: bool, requirements: bool) -> Vec<SourceRef> {
@@ -53,6 +69,21 @@ impl Sources {
             out.extend(p.requirements.iter().cloned());
         }
         out
+    }
+
+    /// The `i`th WHERE filter (`filter`) or REQUIRE.
+    pub fn check(&self, policy: &str, filter: bool, i: usize) -> Vec<SourceRef> {
+        let Some(p) = self.policies.get(policy) else { return Vec::new() };
+        let list = if filter { &p.filters } else { &p.requirements };
+        list.get(i).cloned().into_iter().collect()
+    }
+
+    pub fn binding(&self, policy: &str, name: &str) -> Vec<SourceRef> {
+        self.policies.get(policy).and_then(|p| p.bindings.get(name)).cloned().into_iter().collect()
+    }
+
+    pub fn tool(&self, name: &str) -> Vec<SourceRef> {
+        self.tools.get(name).cloned().into_iter().collect()
     }
 
     pub fn decl(&self, policy: &str) -> Vec<SourceRef> {

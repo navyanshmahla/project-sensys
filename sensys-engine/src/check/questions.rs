@@ -107,14 +107,14 @@ fn covers(vars: &Vars, a: (&PolicyRuleIr, &Outcomes), b: (&PolicyRuleIr, &Outcom
 
 /// A finding before grouping. `subject`: the policy (or policy pair) the
 /// problem is about; `because`: indexes of raw findings it follows from.
-struct Raw {
-    kind: FindingKind,
-    tool: String,
-    policies: Vec<String>,
-    message: String,
-    sources: Vec<SourceRef>,
-    subject: Vec<String>,
-    because: Vec<usize>,
+pub(super) struct Raw {
+    pub kind: FindingKind,
+    pub tool: String,
+    pub policies: Vec<String>,
+    pub message: String,
+    pub sources: Vec<SourceRef>,
+    pub subject: Vec<String>,
+    pub because: Vec<usize>,
 }
 
 pub(crate) fn check_program(program: &CompiledPolicyProgramIr, sources: Option<&Sources>) -> CheckReport {
@@ -239,6 +239,7 @@ pub(crate) fn check_program(program: &CompiledPolicyProgramIr, sources: Option<&
             }
         }
     }
+    raw.extend(super::lint::lint(program, sources));
     CheckReport { format: CHECK_FORMAT, findings: group(program, raw) }
 }
 

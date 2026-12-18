@@ -1,9 +1,44 @@
 ---
 title: "Policy Warnings"
-description: "Compile-time warnings for simple contradictions in .sensys policies."
+description: "Compile-time errors and warnings for .sensys policies."
 ---
 
 # Policy Warnings
+
+## Errors
+
+A file that does not parse or type-check does not compile. `sensys compile`,
+`check` and `plan` print each error with its location, the source line, a
+caret under the problem, and a hint when one applies, then exit 1:
+
+```text
+error: unknown field `ammount` in `event.args`
+ --> refunds.sensys:5:46
+  |
+5 | POLICY p { WHEN send_refund.PROPOSED REQUIRE event.args.ammount > 5 ON PASS ALLOW ON FAIL BLOCK }
+  |                                              ^^^^^^^^^^^^^^^^^^
+  = help: did you mean `amount`?
+
+error: could not compile `refunds.sensys` (1 error)
+```
+
+- **Suggestions.** A misspelled tool, field, `env` field, binding, alias,
+  keyword, decision, outcome (`PASS`, `FAIL`, ...), type or event status gets
+  `did you mean`. The suggestion is the closest name by edit distance (case
+  differences first), or a name it is a prefix of (`refund` for `refund_id`);
+  ties go to the alphabetically first name. When nothing is close and there are
+  at most 8 names, the error lists them.
+- **Hints.** `=` suggests `==`; `&&`, `||` and `!` suggest `AND`, `OR` and
+  `NOT`; a lowercase keyword is told keywords are uppercase; a query alias used
+  outside its query, and a binding used before its `LET`, are explained; an
+  unclosed policy points at its `{`.
+- **Several errors per run.** After a parse error, parsing resumes at the next
+  `TOOL`, `ENV`, `AGENTS`, `RUNTIME` or `POLICY` that starts a line, so each
+  broken declaration reports its own error. If the file parses, every policy is
+  type-checked and reports its first error, together with every duplicate
+  declaration. At most 20 errors are reported.
+
+## Warnings
 
 `sensys compile` checks every policy for simple contradictions and prints
 warnings to stderr. The artifact is written as usual. `sensys check` prints only
@@ -15,8 +50,6 @@ Warnings never change runtime decisions. If policies contradict each other, the
 final decision is still the most severe decision among the policies that apply
 (see [Outcomes](/docs/sensys-syntax#outcomes)).
 
-## Warnings
-
 | Warning | Meaning |
 |---|---|
 | `dead-policy` | The `WHERE` filters can never all hold, so the policy never applies. |
@@ -26,6 +59,9 @@ final decision is still the most severe decision among the policies that apply
 | `outcome-ignored` | `ON PASS` and `ON FAIL` give the same decision, so the requirements never change it. |
 | `conflicting-policies` | Two policies of one tool can both apply, but whenever both apply at least one of them fails. |
 | `duplicate-policy` | The policy has the same trigger, bindings, requirements and effects as an earlier one. |
+| `unguarded-tool` | No policy mentions the tool, as a trigger or as history, and `RUNTIME.UNMATCHED_TOOL` is `ALLOW`, so every call is allowed unchecked. |
+| `unknown-agent` | `event.metadata.agent_id` is compared (`==`, `!=`, `IN`, `NOT IN`) with an ID that `AGENTS` does not list. Reported only when the file declares `AGENTS`. |
+| `unused-binding` | A `LET` binding is never read by a filter, requirement or other binding. |
 
 `never-passes`, `never-fails` and `outcome-ignored` are reported only for
 policies with at least one `REQUIRE`. A policy with only `WHERE` filters is a
@@ -60,10 +96,11 @@ problems.
   contradict each other. Its most severe finding is the headline (`warning`)
   and the rest are `note`s under it.
 - **Severity tiers**, most severe first:
-  1. The policy does nothing: `dead-policy`, `duplicate-policy`,
-     `covered-policy`.
-  2. A contradiction: `never-passes`, `conflicting-policies`.
-  3. A redundant part: `never-fails`, `outcome-ignored`.
+  1. The policy does nothing, or a tool is unchecked: `dead-policy`,
+     `duplicate-policy`, `covered-policy`, `unguarded-tool`.
+  2. A contradiction or a likely typo: `never-passes`,
+     `conflicting-policies`, `unknown-agent`.
+  3. A redundant part: `never-fails`, `outcome-ignored`, `unused-binding`.
 - **Ordering.** Problems are ordered by tier, then by where their first policy
   appears in the file.
 - **Conflicts that follow from coverage.** When a conflict between two
@@ -90,6 +127,17 @@ order. Each finding has these fields:
 - `group`, the `id` of its problem's headline;
 - `primary`, true for headlines;
 - `because`, the ids of the findings it follows from.
+
+`unguarded-tool` is about a tool rather than a policy, so its problem has no
+policy and its source line is the `TOOL` declaration:
+
+```text
+warning[unguarded-tool]: delete_account: no policy mentions `delete_account` and RUNTIME.UNMATCHED_TOOL is ALLOW, so every call is allowed unchecked
+  --> 4:1 TOOL delete_account { ARGS { id: string } }
+```
+
+A tool read only as history (`FROM lookup.COMPLETED`) counts as mentioned:
+leaving its own calls to `UNMATCHED_TOOL` is usually deliberate.
 
 ## What The Checker Understands
 
