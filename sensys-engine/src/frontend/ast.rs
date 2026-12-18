@@ -122,6 +122,10 @@ pub struct EffectsAst {
     pub on_fail: EffectAst,
     pub on_missing: Option<EffectAst>,
     pub on_error: Option<EffectAst>,
+    /// The `ON PASS <decision>` clause.
+    pub on_pass_span: SourceSpan,
+    /// The `ON FAIL <decision>` clause.
+    pub on_fail_span: SourceSpan,
     pub span: SourceSpan,
 }
 

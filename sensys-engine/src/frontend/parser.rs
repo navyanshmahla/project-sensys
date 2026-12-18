@@ -229,6 +229,7 @@ impl Parser {
         let mut missing = None;
         let mut error = None;
         let mut effect_span = trigger.span;
+        let (mut pass_span, mut fail_span) = (trigger.span, trigger.span);
         while !self.at(&TokenKind::RBrace) {
             if self.take_word("LET") {
                 let bind_start = self.previous_span();
@@ -245,8 +246,14 @@ impl Parser {
                 let effect = self.parse_effect()?;
                 effect_span = join(on_start, self.previous_span());
                 match target.as_str() {
-                    "PASS" if pass.is_none() => pass = Some(effect),
-                    "FAIL" if fail.is_none() => fail = Some(effect),
+                    "PASS" if pass.is_none() => {
+                        pass = Some(effect);
+                        pass_span = effect_span;
+                    }
+                    "FAIL" if fail.is_none() => {
+                        fail = Some(effect);
+                        fail_span = effect_span;
+                    }
                     "MISSING" if missing.is_none() => missing = Some(effect),
                     "ERROR" if error.is_none() => error = Some(effect),
                     "PASS" | "FAIL" | "MISSING" | "ERROR" => {
@@ -270,6 +277,8 @@ impl Parser {
                 on_fail: fail.ok_or_else(|| ParseError::new("missing `ON FAIL`", end))?,
                 on_missing: missing,
                 on_error: error,
+                on_pass_span: pass_span,
+                on_fail_span: fail_span,
                 span: effect_span,
             },
             span: join(start, end),

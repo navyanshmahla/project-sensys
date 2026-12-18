@@ -1,5 +1,14 @@
+use super::atoms::Builder;
+use super::formula::{Dnf, Lit, Model, Var, Vars};
+use super::domain::Witness;
+use super::questions::outcomes;
 use super::*;
-use crate::frontend::LoweringContext;
+use crate::frontend::{compile_sensys_source, LoweringContext};
+use crate::optimizer::reference::{evaluate_ir, Event, EventStatus, Exact, Input, Outcome, Value};
+use crate::policy_ir::{
+    CompiledPolicyProgramIr, ExprIr, FieldSchemaIr, LiteralIr, PolicyRuleIr, TypeIr,
+};
+use std::collections::BTreeMap;
 
 fn ctx() -> LoweringContext {
     LoweringContext {
@@ -9,769 +18,635 @@ fn ctx() -> LoweringContext {
     }
 }
 
-const TOOLS: &str = r#"SENSYS 1
+const DECLS: &str = r#"SENSYS 1
 TOOL send_refund {
-  ARGS { case_id: string customer_id: string amount: number divisor: number approval_id: string? }
-  RESULT { refund_id: string }
+  ARGS {
+    case_id: string amount: number note: string? currency: string urgent: boolean
+    delay: duration? customer: object { tier: string score: number } tags: array<string> extra: any
+  }
 }
-TOOL lookup { ARGS { q: string } }
+TOOL lookup { ARGS { q: string } RESULT { hits: number } }
+ENV { limit: number = 1000 region: string mode: string? }
 "#;
 
-fn check(body: &str) -> CheckReport {
-    let source = format!("{TOOLS}\n{body}");
-    check_sensys_source(&source, ctx(), &CheckOptions::default()).expect("compiles")
+fn program(policies: &str) -> (String, CompiledPolicyProgramIr) {
+    let source = format!("{DECLS}{policies}");
+    let program = compile_sensys_source(&source, ctx()).unwrap_or_else(|e| panic!("{e}\n{source}"));
+    (source, program)
 }
 
-fn kinds(report: &CheckReport) -> Vec<(FindingKind, Option<String>)> {
-    report.findings.iter().map(|f| (f.kind, f.policy.clone())).collect()
+fn check(policies: &str) -> CheckReport {
+    let (source, program) = program(policies);
+    check_compiled(&program, &source)
 }
 
-fn answer(report: &CheckReport, q: Question, policy: Option<&str>) -> Answer {
-    report
-        .results
-        .iter()
-        .find(|r| r.question == q && r.policy.as_deref() == policy)
-        .unwrap_or_else(|| panic!("no result for {q:?} {policy:?}"))
-        .answer
+fn kinds(r: &CheckReport) -> Vec<(FindingKind, Vec<String>)> {
+    r.findings.iter().map(|f| (f.kind, f.policies.clone())).collect()
 }
+
+fn only(r: &CheckReport, kind: FindingKind, policies: &[&str]) {
+    let want = vec![(kind, policies.iter().map(|p| p.to_string()).collect::<Vec<_>>())];
+    assert_eq!(kinds(r), want, "{}", r.render_text());
+}
+
+fn quiet(r: &CheckReport) {
+    assert!(r.findings.is_empty(), "{}", r.render_text());
+}
+
+// ---- One positive and one negative case per warning. ----
 
 #[test]
-fn contradictory_requirements_are_never_allowed() {
+fn never_passes() {
     let r = check(
-        r#"
-POLICY bulk_only { WHEN send_refund.PROPOSED REQUIRE event.args.amount >= 1000 ON PASS ALLOW ON FAIL BLOCK }
-POLICY small_only { WHEN send_refund.PROPOSED REQUIRE event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }
-"#,
+        r#"POLICY p { WHEN send_refund.PROPOSED
+  REQUIRE event.args.amount >= 1000
+  REQUIRE event.args.amount <= 500
+  ON PASS ALLOW ON FAIL BLOCK }"#,
     );
-    assert_eq!(answer(&r, Question::CanAllow, None), Answer::No);
-    assert!(kinds(&r).contains(&(FindingKind::NeverAllowed, None)));
-    assert_eq!(r.unmatched_tools, vec!["lookup".to_string()]);
+    only(&r, FindingKind::NeverPasses, &["p"]);
+    let text = r.render_text();
+    assert!(text.contains("REQUIRE event.args.amount >= 1000"), "{text}");
+    assert!(text.contains("--> 11:11 p: REQUIRE"), "{text}");
+    quiet(&check(
+        r#"POLICY p { WHEN send_refund.PROPOSED
+  REQUIRE event.args.amount >= 500 AND event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }"#,
+    ));
 }
 
 #[test]
-fn compatible_requirements_have_an_allowed_example() {
+fn dead_policy() {
     let r = check(
-        r#"
-POLICY bounded { WHEN send_refund.PROPOSED REQUIRE event.args.amount > 0 AND event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }
-"#,
+        r#"POLICY p { WHEN send_refund.PROPOSED
+  WHERE event.args.currency == "USD" WHERE event.args.currency IN ["EUR", "GBP"]
+  REQUIRE event.args.urgent ON PASS ALLOW ON FAIL BLOCK }"#,
     );
-    let result = r.results.iter().find(|r| r.question == Question::CanAllow).unwrap();
-    assert_eq!(result.answer, Answer::Yes);
-    let example = result.example.as_ref().unwrap();
-    assert!(example.confirmed);
-    assert!(example.event["args"]["amount"].is_number() || example.event["args"]["amount"].is_string());
-    assert!(r.findings.is_empty(), "{:?}", r.findings);
+    only(&r, FindingKind::DeadPolicy, &["p"]);
+    quiet(&check(
+        r#"POLICY p { WHEN send_refund.PROPOSED
+  WHERE event.args.currency == "USD" WHERE event.args.currency NOT IN ["EUR", "GBP"]
+  REQUIRE event.args.urgent ON PASS ALLOW ON FAIL BLOCK }"#,
+    ));
 }
 
 #[test]
-fn unsatisfiable_trigger_is_dead() {
+fn never_fails() {
+    only(
+        &check(
+            r#"POLICY p { WHEN send_refund.PROPOSED WHERE event.args.amount > 100
+  REQUIRE event.args.amount > 50 ON PASS ALLOW ON FAIL BLOCK }"#,
+        ),
+        FindingKind::NeverFails,
+        &["p"],
+    );
+    // A tautology over a required field never fails ...
+    only(
+        &check(
+            r#"POLICY p { WHEN send_refund.PROPOSED
+  REQUIRE event.args.currency == "x" OR event.args.currency != "x" ON PASS ALLOW ON FAIL BLOCK }"#,
+        ),
+        FindingKind::NeverFails,
+        &["p"],
+    );
+    // ... but over an optional one it can be MISSING.
+    quiet(&check(
+        r#"POLICY p { WHEN send_refund.PROPOSED
+  REQUIRE event.args.note == "x" OR event.args.note != "x" ON PASS ALLOW ON FAIL BLOCK }"#,
+    ));
+    // Policies without requirements are filters on purpose.
+    quiet(&check(
+        r#"POLICY p { WHEN send_refund.PROPOSED WHERE event.args.amount > 100 ON PASS BLOCK ON FAIL BLOCK }"#,
+    ));
+}
+
+#[test]
+fn outcome_ignored() {
+    let r = check(r#"POLICY p { WHEN send_refund.PROPOSED REQUIRE event.args.urgent ON PASS BLOCK ON FAIL BLOCK }"#);
+    only(&r, FindingKind::OutcomeIgnored, &["p"]);
+    let texts: Vec<&str> = r.findings[0].sources.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts, ["ON PASS BLOCK", "ON FAIL BLOCK"]);
+    quiet(&check(r#"POLICY p { WHEN send_refund.PROPOSED REQUIRE event.args.urgent ON PASS WARN ON FAIL BLOCK }"#));
+}
+
+#[test]
+fn conflicting_policies() {
     let r = check(
-        r#"
-POLICY dead { WHEN send_refund.PROPOSED WHERE event.args.amount > 500 WHERE event.args.amount < 100
-  REQUIRE event.args.amount > 0 ON PASS ALLOW ON FAIL BLOCK }
-POLICY live { WHEN send_refund.PROPOSED REQUIRE event.args.amount > 0 ON PASS ALLOW ON FAIL BLOCK }
-"#,
+        r#"POLICY bulk_only { WHEN send_refund.PROPOSED REQUIRE event.args.amount >= 1000 ON PASS ALLOW ON FAIL BLOCK }
+POLICY small_only { WHEN send_refund.PROPOSED REQUIRE event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }"#,
     );
-    assert_eq!(answer(&r, Question::PolicyApplies, Some("dead")), Answer::No);
-    assert!(kinds(&r).contains(&(FindingKind::DeadPolicy, Some("dead".into()))));
-    assert_eq!(answer(&r, Question::PolicyApplies, Some("live")), Answer::Yes);
+    only(&r, FindingKind::ConflictingPolicies, &["bulk_only", "small_only"]);
+    assert_eq!(r.findings[0].sources.len(), 2);
+    // Never both apply: no conflict.
+    quiet(&check(
+        r#"POLICY usd { WHEN send_refund.PROPOSED WHERE event.args.currency == "USD"
+  REQUIRE event.args.amount >= 1000 ON PASS ALLOW ON FAIL BLOCK }
+POLICY eur { WHEN send_refund.PROPOSED WHERE event.args.currency == "EUR"
+  REQUIRE event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }"#,
+    ));
+    // Different tools never conflict.
+    quiet(&check(
+        r#"POLICY a { WHEN send_refund.PROPOSED REQUIRE event.args.case_id == "x" ON PASS ALLOW ON FAIL BLOCK }
+POLICY b { WHEN lookup.PROPOSED REQUIRE event.args.q != "x" ON PASS ALLOW ON FAIL BLOCK }"#,
+    ));
 }
 
 #[test]
-fn tautology_never_fails() {
+fn duplicate_policy() {
     let r = check(
-        r#"
-POLICY always { WHEN send_refund.PROPOSED REQUIRE event.args.amount > 0 OR event.args.amount <= 0 ON PASS ALLOW ON FAIL BLOCK }
-"#,
+        r#"POLICY a { WHEN send_refund.PROPOSED REQUIRE event.args.urgent ON PASS ALLOW ON FAIL BLOCK }
+POLICY b { WHEN send_refund.PROPOSED REQUIRE event.args.urgent ON PASS ALLOW ON FAIL BLOCK }"#,
     );
-    assert!(kinds(&r).contains(&(FindingKind::NeverFails, Some("always".into()))));
+    only(&r, FindingKind::DuplicatePolicy, &["b", "a"]);
+    quiet(&check(
+        r#"POLICY a { WHEN send_refund.PROPOSED REQUIRE event.args.urgent ON PASS ALLOW ON FAIL BLOCK }
+POLICY b { WHEN send_refund.PROPOSED REQUIRE event.args.amount > 0 ON PASS ALLOW ON FAIL BLOCK }"#,
+    ));
+    // Same requirement, milder effects: not a duplicate, but covered.
+    only(
+        &check(
+            r#"POLICY a { WHEN send_refund.PROPOSED REQUIRE event.args.urgent ON PASS ALLOW ON FAIL BLOCK }
+POLICY b { WHEN send_refund.PROPOSED REQUIRE event.args.urgent ON PASS ALLOW ON FAIL WARN }"#,
+        ),
+        FindingKind::CoveredPolicy,
+        &["b", "a"],
+    );
+}
+
+const DEMO: &str = r#"POLICY cap_small_refunds { WHEN send_refund.PROPOSED
+  REQUIRE event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }
+POLICY review_huge_refunds { WHEN send_refund.PROPOSED WHERE event.args.amount > 10000
+  REQUIRE event.args.amount > 100
+  ON PASS REQUIRE_HUMAN_APPROVAL ON FAIL REQUIRE_HUMAN_APPROVAL }
+POLICY large_refunds_only { WHEN send_refund.PROPOSED REQUIRE event.args.amount >= 1000 ON PASS ALLOW ON FAIL BLOCK }"#;
+
+#[test]
+fn covered_policy_heads_its_consequences() {
+    let r = check(DEMO);
+    let shape: Vec<(FindingKind, bool, usize)> = r.findings.iter().map(|f| (f.kind, f.primary, f.group)).collect();
+    assert_eq!(
+        shape,
+        [
+            // review_huge_refunds: the headline, then its notes.
+            (FindingKind::CoveredPolicy, true, 0),
+            (FindingKind::ConflictingPolicies, false, 0),
+            (FindingKind::NeverFails, false, 0),
+            (FindingKind::OutcomeIgnored, false, 0),
+            // A real contradiction, its own problem.
+            (FindingKind::ConflictingPolicies, true, 4),
+        ],
+        "{}",
+        r.render_text()
+    );
+    assert_eq!(r.findings[0].policies, ["review_huge_refunds", "cap_small_refunds"]);
+    assert!(r.findings[0].message.contains("already decides BLOCK"), "{}", r.findings[0].message);
+    assert_eq!(r.findings[1].because, [0]);
+    assert_eq!(r.findings[4].policies, ["cap_small_refunds", "large_refunds_only"]);
+    assert_eq!(r.problems(), 2);
+    let text = r.render_text();
+    assert!(text.contains("\n  note[never-fails]: `review_huge_refunds`"), "{text}");
+    assert!(text.ends_with("2 problems (5 findings)\n"), "{text}");
 }
 
 #[test]
-fn milder_overlapping_policy_is_shadowed() {
-    let r = check(
-        r#"
-POLICY cap { WHEN send_refund.PROPOSED REQUIRE event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }
-POLICY big_warn { WHEN send_refund.PROPOSED WHERE event.args.amount > 500
-  REQUIRE event.args.amount < 100 ON PASS ALLOW ON FAIL WARN }
-"#,
+fn covered_policy() {
+    // Equivalent policies cover each other: only the later is reported.
+    only(
+        &check(
+            r#"POLICY a { WHEN send_refund.PROPOSED REQUIRE event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }
+POLICY b { WHEN send_refund.PROPOSED REQUIRE NOT (event.args.amount > 500) ON PASS ALLOW ON FAIL BLOCK }"#,
+        ),
+        FindingKind::CoveredPolicy,
+        &["b", "a"],
     );
-    assert!(kinds(&r).contains(&(FindingKind::ShadowedPolicy, Some("big_warn".into()))));
-    assert_eq!(answer(&r, Question::PolicyMatters, Some("cap")), Answer::Yes);
+    // A policy that can be less severe than `b` where `b` applies covers nothing.
+    quiet(&check(
+        r#"POLICY a { WHEN send_refund.PROPOSED REQUIRE event.args.amount <= 500 ON PASS ALLOW ON FAIL WARN }
+POLICY b { WHEN send_refund.PROPOSED WHERE event.args.amount > 400 ON PASS REQUIRE_HUMAN_APPROVAL ON FAIL BLOCK }"#,
+    ));
+    // History-dependent policies are opaque and never cover anything.
+    quiet(&check(
+        r#"POLICY a { WHEN send_refund.PROPOSED
+  LET n = SELECT COUNT() FROM lookup.COMPLETED AS q
+  REQUIRE n > 0 ON PASS ALLOW ON FAIL BLOCK }
+POLICY b { WHEN send_refund.PROPOSED WHERE event.args.urgent ON PASS WARN ON FAIL WARN }"#,
+    ));
+}
+
+// ---- Silence when unsure. ----
+
+#[test]
+fn bindings_are_opaque() {
+    // The counterexample to the Z3 proof mode: with fewer than three
+    // completed payments `n` is absent, `n.c EXISTS` is FALSE, and the tool
+    // is allowed. Nothing may claim otherwise.
+    quiet(&check(
+        r#"POLICY p { WHEN send_refund.PROPOSED
+  LET n = SELECT { c: COUNT() } FROM lookup.COMPLETED AS q HAVING COUNT() > 2
+  REQUIRE n.c EXISTS
+  ON PASS BLOCK ON FAIL ALLOW ON MISSING BLOCK ON ERROR BLOCK }"#,
+    ));
+    // A contradiction that needs history to see is out of scope.
+    quiet(&check(
+        r#"POLICY p { WHEN send_refund.PROPOSED
+  LET n = SELECT COUNT() FROM lookup.COMPLETED AS q
+  REQUIRE n >= 2 REQUIRE n < 1 ON PASS ALLOW ON FAIL BLOCK }"#,
+    ));
 }
 
 #[test]
-fn optional_field_missing_routes_to_on_missing() {
-    // Without approval_id the comparison is MISSING, mapped to BLOCK: a
-    // proposal without it can never be allowed, but one with it can.
-    let r = check(
-        r#"
-POLICY needs_approval { WHEN send_refund.PROPOSED REQUIRE event.args.approval_id == "a1"
-  ON PASS ALLOW ON FAIL BLOCK ON MISSING BLOCK }
-"#,
+fn environment_defaults_are_not_assumed() {
+    // The deployment may override `limit`; its default does not decide.
+    quiet(&check(r#"POLICY p { WHEN send_refund.PROPOSED REQUIRE env.limit != 1000 ON PASS ALLOW ON FAIL BLOCK }"#));
+    only(
+        &check(
+            r#"POLICY p { WHEN send_refund.PROPOSED REQUIRE env.region == "eu" AND env.region == "us"
+  ON PASS ALLOW ON FAIL BLOCK }"#,
+        ),
+        FindingKind::NeverPasses,
+        &["p"],
     );
-    assert_eq!(answer(&r, Question::CanAllow, None), Answer::Yes);
-    let example = &r.results.iter().find(|r| r.question == Question::CanAllow).unwrap().example;
-    assert_eq!(example.as_ref().unwrap().event["args"]["approval_id"], "a1");
-    assert_eq!(answer(&r, Question::PolicyCanFail, Some("needs_approval")), Answer::Yes);
 }
 
 #[test]
-fn missing_beats_fail_only_when_evaluated() {
-    // `approval_id EXISTS AND ...` short-circuits, so the policy never yields
-    // MISSING; a policy that is allowed only on MISSING then is never allowed.
-    let r = check(
-        r#"
-POLICY guarded { WHEN send_refund.PROPOSED
-  REQUIRE event.args.approval_id EXISTS AND event.args.approval_id == "a1"
-  ON PASS BLOCK ON FAIL BLOCK ON MISSING ALLOW ON ERROR BLOCK }
-"#,
-    );
-    assert_eq!(answer(&r, Question::CanAllow, None), Answer::No);
+fn unsupported_constructs_are_opaque() {
+    quiet(&check(
+        r#"POLICY p { WHEN send_refund.PROPOSED
+  REQUIRE event.args.amount * 2 > 10 AND event.args.amount < 0
+  REQUIRE ANY(t IN event.args.tags, t == "vip")
+  REQUIRE event.args.extra == 1
+  REQUIRE event.args.case_id > "m"
+  REQUIRE event.args.currency == env.region
+  ON PASS ALLOW ON FAIL BLOCK }"#,
+    ));
 }
 
 #[test]
-fn division_by_zero_is_an_error_outcome() {
-    let r = check(
-        r#"
-POLICY ratio { WHEN send_refund.PROPOSED REQUIRE event.args.amount / event.args.divisor < 10
-  ON PASS BLOCK ON FAIL BLOCK ON MISSING BLOCK ON ERROR ALLOW }
-"#,
+fn faults_and_types_follow_the_reference() {
+    // A present string is never NULL ...
+    only(
+        &check(r#"POLICY p { WHEN send_refund.PROPOSED REQUIRE event.args.currency != NULL ON PASS ALLOW ON FAIL BLOCK }"#),
+        FindingKind::NeverFails,
+        &["p"],
     );
-    let result = r.results.iter().find(|r| r.question == Question::CanAllow).unwrap();
-    assert_eq!(result.answer, Answer::Yes);
-    assert_eq!(result.example.as_ref().unwrap().event["args"]["divisor"], 0);
+    // ... and an absent one is MISSING (a fault), not NULL.
+    quiet(&check(r#"POLICY p { WHEN send_refund.PROPOSED REQUIRE event.args.note != NULL ON PASS ALLOW ON FAIL BLOCK }"#));
+    only(
+        &check(r#"POLICY p { WHEN send_refund.PROPOSED REQUIRE event.args.note == NULL ON PASS ALLOW ON FAIL BLOCK }"#),
+        FindingKind::NeverPasses,
+        &["p"],
+    );
+    // Nested required records are understood.
+    only(
+        &check(
+            r#"POLICY p { WHEN send_refund.PROPOSED
+  REQUIRE event.args.customer.score > 5 AND event.args.customer.score < 5 ON PASS ALLOW ON FAIL BLOCK }"#,
+        ),
+        FindingKind::NeverPasses,
+        &["p"],
+    );
+    // Durations are integers: nothing lies strictly between 1ns and 2ns.
+    only(
+        &check(
+            r#"POLICY p { WHEN send_refund.PROPOSED
+  WHERE event.args.delay EXISTS
+  REQUIRE event.args.delay > 1ns AND event.args.delay < 2ns ON PASS ALLOW ON FAIL BLOCK }"#,
+        ),
+        FindingKind::NeverPasses,
+        &["p"],
+    );
 }
 
 #[test]
-fn env_defaults_are_fixed_and_free_fields_are_not() {
-    let fixed = check(
-        r#"
-ENV { limit: number = 100 }
-POLICY cap { WHEN send_refund.PROPOSED REQUIRE event.args.amount <= env.limit ON PASS ALLOW ON FAIL BLOCK }
-POLICY big { WHEN send_refund.PROPOSED REQUIRE event.args.amount > 200 ON PASS ALLOW ON FAIL BLOCK }
-"#,
-    );
-    assert_eq!(answer(&fixed, Question::CanAllow, None), Answer::No);
-    let free = check(
-        r#"
-ENV { limit: number }
-POLICY cap { WHEN send_refund.PROPOSED REQUIRE event.args.amount <= env.limit ON PASS ALLOW ON FAIL BLOCK }
-POLICY big { WHEN send_refund.PROPOSED REQUIRE event.args.amount > 200 ON PASS ALLOW ON FAIL BLOCK }
-"#,
-    );
-    assert_eq!(answer(&free, Question::CanAllow, None), Answer::Yes);
+fn oversized_formulas_become_opaque() {
+    // Each quantifier is opaque, so the product of the groups has 2^10 cubes.
+    let ors: Vec<String> = (0..10)
+        .map(|i| format!("(ANY(t IN event.args.tags, t == \"a{i}\") OR ANY(t IN event.args.tags, t == \"b{i}\"))"))
+        .collect();
+    let (_, program) = program(&format!(
+        "POLICY p {{ WHEN send_refund.PROPOSED REQUIRE {} ON PASS ALLOW ON FAIL BLOCK }}",
+        ors.join(" AND ")
+    ));
+    let mut b = Builder::new(&program.tool_registry[0], program.environment.as_ref());
+    let c = b.cases(&program.bundle.policies[0].requirements[0]);
+    let opaque = |d: &Dnf| d.0.iter().flatten().any(|l| matches!(l, Lit::Opaque(..)));
+    assert!(opaque(&c.t) || opaque(&c.f), "expected the formula to be capped: {} {} {:?}", c.t.0.len(), c.f.0.len(), program.bundle.policies[0].requirements[0]);
 }
 
-#[test]
-fn env_arrays_and_literal_arrays() {
-    let r = check(
-        r#"
-ENV { blocked: array<string> }
-POLICY not_blocked { WHEN send_refund.PROPOSED
-  REQUIRE event.args.customer_id NOT IN env.blocked
-  REQUIRE event.args.case_id IN ["c1", "c2"]
-  ON PASS ALLOW ON FAIL BLOCK }
-POLICY is_blocked { WHEN send_refund.PROPOSED
-  REQUIRE event.args.customer_id IN env.blocked
-  ON PASS ALLOW ON FAIL BLOCK }
-"#,
-    );
-    // Both can pass separately, never together.
-    assert_eq!(answer(&r, Question::CanAllow, None), Answer::No);
-    assert_eq!(answer(&r, Question::PolicyCanFail, Some("not_blocked")), Answer::Yes);
+// ---- Oracle: every satisfiable outcome is reached by the reference. ----
+
+/// A schema-valid value: absent optionals, empty strings, zeros.
+fn default_value(ty: &TypeIr) -> Option<Value> {
+    Some(match ty {
+        TypeIr::String => Value::String(String::new()),
+        TypeIr::Number => Value::number(0),
+        TypeIr::Boolean => Value::Boolean(false),
+        TypeIr::Timestamp => Value::Timestamp(0.into()),
+        TypeIr::Duration => Value::Duration(0.into()),
+        TypeIr::Null | TypeIr::Any => Value::Null,
+        TypeIr::Optional { .. } => return None,
+        TypeIr::Array { .. } => Value::Array(Vec::new()),
+        TypeIr::Object { fields } => record(fields),
+    })
 }
 
-#[test]
-fn quantifiers_over_literal_arrays() {
-    let r = check(
-        r#"
-POLICY q { WHEN send_refund.PROPOSED
-  REQUIRE ALL(x IN [1, 2, 3], x < event.args.amount)
-  REQUIRE ANY(x IN [10, 20], x > event.args.amount)
-  ON PASS ALLOW ON FAIL BLOCK }
-"#,
-    );
-    let result = r.results.iter().find(|r| r.question == Question::CanAllow).unwrap();
-    assert_eq!(result.answer, Answer::Yes);
-    let tight = check(
-        r#"
-POLICY q { WHEN send_refund.PROPOSED
-  REQUIRE ALL(x IN [1, 2, 30], x < event.args.amount)
-  REQUIRE ANY(x IN [10, 20], x > event.args.amount)
-  ON PASS ALLOW ON FAIL BLOCK }
-"#,
-    );
-    assert_eq!(answer(&tight, Question::CanAllow, None), Answer::No);
+fn record(fields: &[FieldSchemaIr]) -> Value {
+    Value::Record(
+        fields.iter().filter_map(|f| Some((f.name.clone(), default_value(&f.ty)?))).collect(),
+    )
 }
 
-#[test]
-fn unmatched_tool_default_decides_when_no_policy_applies() {
-    // The only policy never applies to small refunds, so UNMATCHED_TOOL
-    // (BLOCK by default) decides them; ALLOW then needs a big refund.
-    let r = check(
-        r#"
-POLICY big { WHEN send_refund.PROPOSED WHERE event.args.amount > 500 REQUIRE event.args.amount < 600 ON PASS ALLOW ON FAIL BLOCK }
-"#,
-    );
-    let result = r.results.iter().find(|r| r.question == Question::CanAllow).unwrap();
-    assert_eq!(result.answer, Answer::Yes);
-    let amount = &result.example.as_ref().unwrap().event["args"]["amount"];
-    let amount = amount.as_i64().map(|a| a as f64).unwrap_or_else(|| {
-        let (n, d) = amount.as_str().unwrap().split_once('/').unwrap();
-        n.parse::<f64>().unwrap() / d.parse::<f64>().unwrap()
-    });
-    assert!(amount > 500.0 && amount < 600.0, "{amount}");
-}
-
-#[test]
-fn examples_include_the_history_they_need() {
-    let r = check(
-        r#"
-POLICY two_lookups_first {
-  WHEN send_refund.PROPOSED
-  LET looked = SELECT COUNT() FROM lookup.COMPLETED AS l WHERE l.args.q == event.args.case_id BEFORE event.step
-  REQUIRE looked >= 2
-  ON PASS ALLOW ON FAIL BLOCK
-}
-"#,
-    );
-    let result = r.results.iter().find(|r| r.question == Question::CanAllow).unwrap();
-    assert_eq!(result.answer, Answer::Yes);
-    let example = result.example.as_ref().unwrap();
-    assert!(example.confirmed, "{:?}", result.approximated);
-    let case = &example.event["args"]["case_id"];
-    let matching = example.history.iter().filter(|h| h["tool"] == "lookup" && &h["args"]["q"] == case).count();
-    assert!(matching >= 2, "{:#?}", example.history);
-}
-
-#[test]
-fn binding_conflicts_are_unconfirmed_until_proven() {
-    // Contradictory over history; the proof encoding cannot see it yet, but
-    // no bounded example exists, so the `yes` stays unconfirmed.
-    let r = check(
-        r#"
-POLICY needs_prior { WHEN send_refund.PROPOSED
-  LET prior = SELECT LATEST s FROM send_refund.COMPLETED AS s WHERE s.args.case_id == event.args.case_id BEFORE event.step
-  REQUIRE prior EXISTS ON PASS ALLOW ON FAIL BLOCK }
-POLICY no_prior { WHEN send_refund.PROPOSED
-  LET prior = SELECT LATEST s FROM send_refund.COMPLETED AS s WHERE s.args.case_id == event.args.case_id BEFORE event.step
-  REQUIRE prior NOT EXISTS ON PASS ALLOW ON FAIL BLOCK }
-"#,
-    );
-    let result = r.results.iter().find(|r| r.question == Question::CanAllow).unwrap();
-    let example = result.example.as_ref().expect("approximate yes");
-    assert!(!example.confirmed);
-    assert!(result.approximated.iter().any(|a| a.starts_with("no example")), "{:?}", result.approximated);
-}
-
-// ---- replay oracle: bounded models re-evaluated by the reference ----
-
-mod replay {
-    use super::ctx;
-    use crate::check::questions::{encode, Encoding};
-    use crate::check::symbols::{ArrKind, Encoder, Node};
-    use crate::check::val::{model_bool, model_int, Concrete};
-    use crate::check::CheckOptions;
-    use crate::frontend::compile_sensys_source;
-    use crate::check::val::{int_lit, real_lit, string_lit, Vals};
-    use crate::optimizer::reference::{evaluate_ir, Event, EventStatus, Exact, Input, Outcome, Value};
-    use crate::policy_ir::{CompiledPolicyProgramIr, HistoricalStatusIr, PolicyRuleIr, ToolSchemaIr, TypeIr};
-    use std::collections::BTreeMap;
-    use z3::ast::{Bool, Datatype, Int};
-    use z3::{Model, SatResult};
-
-    /// A model's value of a tree; `None` for an absent (Missing) value.
-    fn concrete(enc: &Encoder, model: &Model, node: &Node) -> Option<Value> {
-        match node {
-            Node::Leaf(v) => {
-                assert!(!model_bool(model, &v.missing) && !model_bool(model, &v.error), "faulted input");
-                match enc.vals.decode(model, &v.v) {
-                    Concrete::Missing => None,
-                    c => Some(c.to_value()),
-                }
+fn set_path(target: &mut Value, segments: &[String], w: &Witness) {
+    let Value::Record(fields) = target else { panic!("record") };
+    let (head, rest) = segments.split_first().unwrap();
+    if rest.is_empty() {
+        match w {
+            Witness::Missing => {
+                fields.remove(head);
             }
-            Node::Arr(a) => {
-                if !model_bool(model, &a.present) {
-                    return None;
-                }
-                let ArrKind::Items(items) = &a.kind else { panic!("opaque array in bounded mode") };
-                Some(Value::Array(
-                    items
-                        .iter()
-                        .filter(|i| model_bool(model, &i.active))
-                        .map(|i| enc.vals.decode(model, &i.v.v).to_value())
-                        .collect(),
-                ))
-            }
-            Node::Rec { present, fields, .. } => {
-                if !model_bool(model, present) {
-                    return None;
-                }
-                Some(Value::Record(
-                    fields
-                        .iter()
-                        .filter_map(|(k, n)| Some((k.clone(), concrete(enc, model, n)?)))
-                        .collect(),
-                ))
+            Witness::Value(v) => {
+                fields.insert(head.clone(), v.clone());
             }
         }
+    } else {
+        let child = fields.entry(head.clone()).or_insert_with(|| Value::Record(BTreeMap::new()));
+        set_path(child, rest, w);
     }
+}
 
-    fn event(enc: &Encoder, model: &Model, tool: &str, status: EventStatus, node: &Node, step: &Int, time: &Int) -> Event {
-        let Some(Value::Record(payload)) = concrete(enc, model, node) else { panic!("event is a record") };
-        let Some(Value::String(tool_call_id)) = payload.get("tool_call_id").cloned() else {
-            panic!("tool_call_id")
-        };
-        Event {
-            tool: tool.into(),
-            status,
-            step: u64::try_from(model_int(model, step)).expect("step"),
-            timestamp: model_int(model, time),
+/// The concrete input a model describes; unconstrained fields take defaults.
+fn input(program: &CompiledPolicyProgramIr, tool: usize, vars: &Vars, values: &BTreeMap<Var, Witness>) -> Input {
+    let schema = &program.tool_registry[tool];
+    let mut event = Value::record([
+        ("args", record(&schema.args)),
+        ("metadata", Value::record([("agent_id", Value::String("agent".into())), ("run_id", Value::String("run".into()))])),
+    ]);
+    let mut env = record(program.environment.as_ref().map(|e| e.fields.as_slice()).unwrap_or(&[]));
+    let mut tool_call_id = "call".to_string();
+    for (v, w) in values {
+        let key = &vars.list[*v].key;
+        if key.env {
+            set_path(&mut env, &key.segments, w);
+        } else if key.segments == ["tool_call_id"] {
+            let Witness::Value(Value::String(s)) = w else { panic!("tool_call_id") };
+            tool_call_id = s.clone();
+        } else {
+            set_path(&mut event, &key.segments, w);
+        }
+    }
+    let Value::Record(payload) = event else { unreachable!() };
+    Input {
+        event: Event {
+            tool: schema.name.clone(),
+            status: EventStatus::Proposed,
+            step: 0,
+            timestamp: 0.into(),
             tool_call_id,
             payload,
-        }
+        },
+        history: Vec::new(),
+        environment: env,
     }
+}
 
-    fn input(enc: &Encoder, model: &Model, tool: &ToolSchemaIr, e: &Encoding) -> Input {
-        let mut history = Vec::new();
-        for (name, status, slots) in e.history.as_ref().expect("bounded").streams() {
-            let status = match status {
-                HistoricalStatusIr::Completed => EventStatus::Completed,
-                HistoricalStatusIr::Failed => EventStatus::Failed,
-            };
-            for s in slots.iter().filter(|s| model_bool(model, &s.active)) {
-                history.push(event(enc, model, &name, status, &s.row.node, &s.row.step, &s.row.time));
-            }
-        }
-        history.sort_by_key(|e| e.step);
-        Input {
-            event: event(enc, model, &tool.name, EventStatus::Proposed, &e.event.node, &e.event.step, &e.event.time),
-            history,
-            environment: concrete(enc, model, &e.env).unwrap_or(Value::Record(BTreeMap::new())),
-        }
-    }
-
-    fn outcome(n: BigInt) -> Outcome {
-        match n.to_string().as_str() {
-            "0" => Outcome::NotApplicable,
-            "1" => Outcome::Pass,
-            "2" => Outcome::Fail,
-            "3" => Outcome::Missing,
-            "4" => Outcome::Error,
-            other => panic!("outcome {other}"),
-        }
-    }
-    use num_bigint::BigInt;
-
-    /// For every policy outcome and final decision the bounded encoding can
-    /// reach, takes a model, rebuilds the concrete input and checks that the
-    /// reference evaluator agrees. Returns the number of models replayed.
-    fn replay(program: &CompiledPolicyProgramIr, rows: usize) -> usize {
-        let enc = Encoder::new(program);
-        let options = CheckOptions::default();
-        let mut replayed = 0;
-        for tool in &program.tool_registry {
-            let policies: Vec<&PolicyRuleIr> =
-                program.bundle.policies.iter().filter(|p| p.trigger.tool == tool.name).collect();
-            if policies.is_empty() {
-                continue;
-            }
-            let e = encode(&enc, tool, &policies, Some(rows));
-            assert!(e.approximated(None).is_empty(), "bounded encoding approximated: {:?}", e.approximated(None));
-            let solver = e.solver(&options);
-            let mut goals: Vec<Bool> = Vec::new();
-            for p in &e.policies {
-                goals.extend((0..=4).map(|o| p.outcome.eq(Int::from_i64(o))));
-            }
-            goals.extend((0..=3).map(|d| e.final_.eq(Int::from_i64(d))));
-            for goal in goals {
-                solver.push();
-                solver.assert(&goal);
-                if solver.check() == SatResult::Sat {
-                    let model = solver.get_model().expect("model");
-                    agree(&enc, program, tool, &policies, &e, &model);
+/// For each policy and outcome the checker calls reachable without opaque
+/// parts, replays a model through `evaluate_ir`. Returns models replayed.
+fn replay(program: &CompiledPolicyProgramIr) -> usize {
+    let mut replayed = 0;
+    for (t, tool) in program.tool_registry.iter().enumerate() {
+        let mut b = Builder::new(tool, program.environment.as_ref());
+        let policies: Vec<(usize, &PolicyRuleIr)> =
+            program.bundle.policies.iter().enumerate().filter(|(_, p)| p.trigger.tool == tool.name).collect();
+        for (index, p) in policies {
+            let Some(o) = outcomes(&mut b, p) else { continue };
+            for (dnf, want) in [
+                (&o.not_applicable, Outcome::NotApplicable),
+                (&o.pass, Outcome::Pass),
+                (&o.fail, Outcome::Fail),
+                (&o.missing, Outcome::Missing),
+                (&o.error, Outcome::Error),
+            ] {
+                for cube in &dnf.0 {
+                    if cube.iter().any(|l| matches!(l, Lit::Opaque(..))) {
+                        continue;
+                    }
+                    let Model { values, .. } = super::formula::model(&b.vars, cube).expect("cubes are satisfiable");
+                    let input = input(program, t, &b.vars, &values);
+                    let got = evaluate_ir(program, &input).policies[index].outcome;
+                    assert_eq!(got, want, "policy {} cube {cube:?}\ninput {input:#?}", p.policy_id);
                     replayed += 1;
                 }
-                solver.pop(1).expect("pop");
             }
         }
-        replayed
     }
+    replayed
+}
 
-    /// The reference evaluator, run on the model's input, gives the model's
-    /// per-policy outcomes and final decision.
-    fn agree(
-        enc: &Encoder,
-        program: &CompiledPolicyProgramIr,
-        tool: &ToolSchemaIr,
-        policies: &[&PolicyRuleIr],
-        e: &Encoding,
-        model: &Model,
-    ) {
-        let input = input(enc, model, tool, e);
-        let eval = evaluate_ir(program, &input);
-        for (p, s) in policies.iter().zip(&e.policies) {
-            let got = eval.policies.iter().find(|r| r.policy_id == p.policy_id).unwrap();
-            assert_eq!(
-                got.outcome,
-                outcome(model_int(model, &s.outcome)),
-                "policy {} on {input:#?}\n{got:#?}",
-                p.policy_id
+/// Policies exercising every supported construct, with and without warnings.
+fn fixtures() -> Vec<&'static str> {
+    vec![
+        DEMO,
+        r#"POLICY a { WHEN send_refund.PROPOSED REQUIRE event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }
+POLICY b { WHEN send_refund.PROPOSED REQUIRE NOT (event.args.amount > 500) ON PASS ALLOW ON FAIL BLOCK }
+POLICY c { WHEN send_refund.PROPOSED WHERE event.args.currency == "USD" WHERE event.args.amount > 600
+  ON PASS WARN ON FAIL WARN }
+POLICY d { WHEN send_refund.PROPOSED WHERE event.args.note EXISTS ON PASS WARN ON FAIL WARN }"#,
+        r#"POLICY bulk_only { WHEN send_refund.PROPOSED REQUIRE event.args.amount >= 1000 ON PASS ALLOW ON FAIL BLOCK }
+POLICY small_only { WHEN send_refund.PROPOSED REQUIRE event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }"#,
+        r#"POLICY p { WHEN send_refund.PROPOSED WHERE event.args.currency IN ["USD", "EUR"] WHERE event.args.currency != "EUR"
+  REQUIRE event.args.note EXISTS AND event.args.note != "skip"
+  REQUIRE NOT event.args.urgent OR event.args.amount < 100
+  ON PASS ALLOW ON FAIL BLOCK }"#,
+        r#"POLICY p { WHEN send_refund.PROPOSED WHERE event.args.delay NOT EXISTS OR event.args.delay <= 5s
+  REQUIRE event.args.customer.tier NOT IN ["banned", "frozen"]
+  REQUIRE event.args.customer.score >= 0.5 AND event.args.customer.score < 3 / 4
+  ON PASS ALLOW ON FAIL BLOCK }"#,
+        r#"POLICY p { WHEN send_refund.PROPOSED
+  REQUIRE event.args.note == NULL OR event.args.currency != NULL OR NOT event.args.urgent
+  ON PASS ALLOW ON FAIL BLOCK }"#,
+        r#"POLICY p { WHEN send_refund.PROPOSED WHERE env.mode == "strict" WHERE env.limit > -5
+  REQUIRE event.metadata.agent_id != "bot" AND event.tool_call_id != "x"
+  REQUIRE env.region IN ["eu", "us"] ON PASS ALLOW ON FAIL BLOCK }"#,
+        r#"POLICY p { WHEN send_refund.PROPOSED WHERE event.args.amount > 100
+  REQUIRE event.args.amount > 50 ON PASS ALLOW ON FAIL BLOCK }
+POLICY q { WHEN send_refund.PROPOSED WHERE event.args.currency == "USD" WHERE event.args.currency == "EUR"
+  REQUIRE event.args.urgent ON PASS ALLOW ON FAIL BLOCK }"#,
+    ]
+}
+
+#[test]
+fn models_replay_through_the_reference_evaluator() {
+    let mut total = 0;
+    for f in fixtures() {
+        total += replay(&program(f).1);
+    }
+    assert!(total >= 30, "only {total} models replayed");
+}
+
+// ---- Warning soundness: random inputs never contradict a warning. ----
+
+struct Lcg(u64);
+impl Lcg {
+    fn next(&mut self) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize
+    }
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.next() % items.len()]
+    }
+}
+
+fn literals(e: &ExprIr, out: &mut Vec<Value>) {
+    match e {
+        ExprIr::Literal { value } => {
+            if let Ok(v) = crate::optimizer::reference::value::literal(value) {
+                out.push(v);
+            }
+            if let LiteralIr::Number(n) = value {
+                let x = Exact::parse(&n.numerator, &n.denominator).unwrap();
+                for d in [Exact::new(1, 2).unwrap(), Exact::integer(1)] {
+                    for op in [crate::policy_ir::BinaryOpIr::Add, crate::policy_ir::BinaryOpIr::Subtract] {
+                        let v = crate::optimizer::reference::value::binary(op, Value::Number(x.clone()), Value::Number(d.clone()));
+                        out.extend(v.ok());
+                    }
+                }
+            }
+        }
+        ExprIr::Unary { expr, .. } => {
+            literals(expr, out);
+            if let Some(Ok(v)) = super::atoms::fold(e) {
+                out.push(v);
+            }
+        }
+        ExprIr::Binary { left, right, .. } => {
+            literals(left, out);
+            literals(right, out);
+        }
+        ExprIr::Array { items } => items.iter().for_each(|i| literals(i, out)),
+        _ => {}
+    }
+}
+
+/// A random value of `ty`, drawn mostly from the program's own constants.
+fn random_value(rng: &mut Lcg, ty: &TypeIr, pool: &[Value]) -> Option<Value> {
+    if let TypeIr::Optional { inner } = ty {
+        return if rng.next().is_multiple_of(3) { None } else { random_value(rng, inner, pool) };
+    }
+    if let TypeIr::Object { fields } = ty {
+        return Some(Value::Record(
+            fields.iter().filter_map(|f| Some((f.name.clone(), random_value(rng, &f.ty, pool)?))).collect(),
+        ));
+    }
+    let typed: Vec<Value> = pool
+        .iter()
+        .filter(|v| {
+            matches!(
+                (ty, v),
+                (TypeIr::Number, Value::Number(_))
+                    | (TypeIr::String, Value::String(_))
+                    | (TypeIr::Boolean, Value::Boolean(_))
+                    | (TypeIr::Duration, Value::Duration(_))
+            )
+        })
+        .cloned()
+        .chain(default_value(ty))
+        .collect();
+    let mut v = rng.pick(&typed).clone();
+    if let (TypeIr::Duration, Value::Duration(d)) = (ty, &v) {
+        v = Value::Duration(d + rng.next() % 3 - 1);
+    }
+    if let (TypeIr::Boolean, _) = (ty, &v) {
+        v = Value::Boolean(rng.next().is_multiple_of(2));
+    }
+    Some(v)
+}
+
+fn random_record(rng: &mut Lcg, fields: &[FieldSchemaIr], pool: &[Value]) -> Value {
+    Value::Record(fields.iter().filter_map(|f| Some((f.name.clone(), random_value(rng, &f.ty, pool)?))).collect())
+}
+
+fn severity(d: crate::policy_ir::DecisionIr) -> u8 {
+    use crate::policy_ir::DecisionIr::*;
+    match d {
+        Allow => 0,
+        Warn => 1,
+        RequireHumanApproval => 2,
+        Block => 3,
+    }
+}
+
+fn assert_sound(policies: &str, seed: u64) {
+    let (source, program) = program(policies);
+    let report = check_compiled(&program, &source);
+    let mut pool = Vec::new();
+    for p in &program.bundle.policies {
+        p.trigger.filters.iter().chain(&p.requirements).for_each(|e| literals(e, &mut pool));
+    }
+    let index = |id: &str| program.bundle.policies.iter().position(|p| p.policy_id == id).unwrap();
+    let mut rng = Lcg(seed);
+    for (t, tool) in program.tool_registry.iter().enumerate() {
+        for _ in 0..400 {
+            let Value::Record(mut payload) = Value::record([("args", random_record(&mut rng, &tool.args, &pool))]) else {
+                unreachable!()
+            };
+            payload.insert(
+                "metadata".into(),
+                Value::record([("agent_id", rng.pick(&pool).clone()), ("run_id", Value::String("r".into()))]),
             );
-        }
-        assert_eq!(
-            BigInt::from(crate::check::policy::severity(eval.decision)),
-            model_int(model, &e.final_),
-            "final decision on {input:#?}"
-        );
-    }
-
-    // ---- random concrete inputs, pinned into the bounded encoding ----
-
-    struct Rng(u64);
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0
-        }
-        fn below(&mut self, n: u64) -> u64 {
-            self.next() % n
-        }
-        fn pick<T: Clone>(&mut self, xs: &[T]) -> T {
-            xs[self.below(xs.len() as u64) as usize].clone()
-        }
-    }
-
-    const MINUTE: i64 = 60_000_000_000;
-
-    /// Small domains, so equalities and boundaries are hit often.
-    fn gen(rng: &mut Rng, ty: &TypeIr) -> Option<Value> {
-        Some(match ty {
-            TypeIr::String => Value::String(rng.pick(&["a", "b", "vip", "compliance_agent"]).into()),
-            TypeIr::Number => Value::Number(Exact::integer(rng.pick(&[-1i64, 0, 1, 2, 10, 50, 100, 101, 600]))),
-            TypeIr::Boolean => Value::Boolean(rng.below(2) == 0),
-            TypeIr::Timestamp => Value::Timestamp(BigInt::from(rng.pick(&[0i64, 1, MINUTE]))),
-            TypeIr::Duration => Value::Duration(BigInt::from(rng.pick(&[0i64, 1, MINUTE]))),
-            TypeIr::Null => Value::Null,
-            TypeIr::Any => match rng.below(4) {
-                0 => Value::Null,
-                1 => Value::Boolean(true),
-                2 => Value::Number(Exact::integer(1)),
-                _ => Value::String("a".into()),
-            },
-            TypeIr::Optional { inner } => {
-                if rng.below(3) == 0 {
-                    return None;
-                }
-                return gen(rng, inner);
-            }
-            TypeIr::Array { items } => {
-                let n = rng.below(3);
-                Value::Array((0..n).filter_map(|_| gen(rng, items)).collect())
-            }
-            TypeIr::Object { fields } => Value::Record(
-                fields.iter().filter_map(|f| Some((f.name.clone(), gen(rng, &f.ty)?))).collect(),
-            ),
-        })
-    }
-
-    fn lit(vals: &Vals, v: &Value) -> Option<Datatype> {
-        Some(match v {
-            Value::Missing => vals.missing_v(),
-            Value::Null => vals.null_v(),
-            Value::Boolean(b) => vals.bool_v(&Bool::from_bool(*b)),
-            Value::Number(e) => vals.num_v(&real_lit(&e.numerator().to_string(), &e.denominator().to_string())?),
-            Value::String(s) => vals.str_v(&string_lit(s)),
-            Value::Timestamp(t) => vals.ts_v(&int_lit(t)),
-            Value::Duration(d) => vals.dur_v(&int_lit(d)),
-            Value::Array(_) | Value::Record(_) => return None,
-        })
-    }
-
-    /// Constraints fixing `node` to `v` (`None`: absent).
-    fn pin(vals: &Vals, node: &Node, v: Option<&Value>, out: &mut Vec<Bool>) {
-        match node {
-            Node::Leaf(s) => {
-                if let Some(d) = lit(vals, v.unwrap_or(&Value::Missing)) {
-                    out.push(s.v.eq(&d));
-                }
-            }
-            Node::Arr(a) => {
-                out.push(a.present.eq(&Bool::from_bool(v.is_some())));
-                let items = match v {
-                    Some(Value::Array(items)) => items.as_slice(),
-                    _ => &[],
-                };
-                if let ArrKind::Items(slots) = &a.kind {
-                    for (i, slot) in slots.iter().enumerate() {
-                        out.push(slot.active.eq(&Bool::from_bool(i < items.len())));
-                        if let Some(x) = items.get(i).and_then(|x| lit(vals, x)) {
-                            out.push(slot.v.v.eq(&x));
-                        }
-                    }
-                }
-            }
-            Node::Rec { present, fields, .. } => {
-                out.push(present.eq(&Bool::from_bool(v.is_some())));
-                for (k, child) in fields {
-                    let x = match v {
-                        Some(Value::Record(m)) => m.get(k),
-                        _ => None,
-                    };
-                    pin(vals, child, x, out);
-                }
-            }
-        }
-    }
-
-    fn payload(rng: &mut Rng, tool: &ToolSchemaIr, status: EventStatus) -> BTreeMap<String, Value> {
-        let mut p = BTreeMap::new();
-        p.insert("args".into(), gen(rng, &TypeIr::Object { fields: tool.args.clone() }).unwrap());
-        match status {
-            EventStatus::Completed => {
-                p.insert("result".into(), gen(rng, &TypeIr::Object { fields: tool.result.clone() }).unwrap());
-            }
-            EventStatus::Failed => {
-                if let Some(e) = gen(rng, &TypeIr::Optional { inner: Box::new(TypeIr::Any) }) {
-                    p.insert("error".into(), e);
-                }
-            }
-            EventStatus::Proposed => {}
-        }
-        let agent = rng.pick(&["support_agent", "compliance_agent"]);
-        p.insert(
-            "metadata".into(),
-            Value::record([("agent_id", Value::String(agent.into())), ("run_id", Value::String("r".into()))]),
-        );
-        p
-    }
-
-    /// Pins the bounded encoding to `cases` random inputs and replays each
-    /// model. Every pinned input must be satisfiable.
-    fn differential(program: &CompiledPolicyProgramIr, rows: usize, cases: u64) {
-        let enc = Encoder::new(program);
-        let options = CheckOptions::default();
-        for tool in &program.tool_registry {
-            let policies: Vec<&PolicyRuleIr> =
-                program.bundle.policies.iter().filter(|p| p.trigger.tool == tool.name).collect();
-            if policies.is_empty() {
-                continue;
-            }
-            let e = encode(&enc, tool, &policies, Some(rows));
-            assert!(e.approximated(None).is_empty(), "bounded encoding approximated: {:?}", e.approximated(None));
-            let solver = e.solver(&options);
-            let streams = e.history.as_ref().unwrap().streams();
-            for seed in 1..=cases {
-                let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-                let mut pins = Vec::new();
-                let step = 2 + rng.below(8);
-                let now = BigInt::from(1000 * 24 * 60 * MINUTE);
-                let mut free: Vec<u64> = (0..step).collect();
-                for (name, status, slots) in &streams {
-                    let schema = program.tool_registry.iter().find(|t| &t.name == name).unwrap();
-                    let status = match status {
-                        HistoricalStatusIr::Completed => EventStatus::Completed,
-                        HistoricalStatusIr::Failed => EventStatus::Failed,
-                    };
-                    let n = (rng.below(slots.len() as u64 + 1) as usize).min(free.len());
-                    let mut steps: Vec<u64> =
-                        (0..n).map(|_| free.remove(rng.below(free.len() as u64) as usize)).collect();
-                    steps.sort();
-                    for (i, slot) in slots.iter().enumerate() {
-                        pins.push(slot.active.eq(&Bool::from_bool(i < n)));
-                        let Some(&row_step) = steps.get(i) else { continue };
-                        let offset = rng.pick(&[
-                            -24 * 60 * MINUTE - 1, -24 * 60 * MINUTE, -24 * 60 * MINUTE + 1,
-                            -15 * MINUTE - 1, -15 * MINUTE, -15 * MINUTE + 1,
-                            -MINUTE - 1, -MINUTE, -MINUTE + 1, -1, 0, 1,
-                        ]);
-                        let row = Event {
-                            tool: name.clone(),
-                            status,
-                            step: row_step,
-                            timestamp: &now + offset,
-                            tool_call_id: rng.pick(&["c1", "c2"]).into(),
-                            payload: payload(&mut rng, schema, status),
-                        };
-                        pin(&enc.vals, &slot.row.node, Some(&row.value()), &mut pins);
-                    }
-                }
-                let proposed = Event {
+            let env = random_record(&mut rng, program.environment.as_ref().map(|e| e.fields.as_slice()).unwrap_or(&[]), &pool);
+            let input = Input {
+                event: Event {
                     tool: tool.name.clone(),
                     status: EventStatus::Proposed,
-                    step,
-                    timestamp: now.clone(),
-                    tool_call_id: "now".into(),
-                    payload: payload(&mut rng, tool, EventStatus::Proposed),
-                };
-                pin(&enc.vals, &e.event.node, Some(&proposed.value()), &mut pins);
-                if let (Some(schema), Node::Rec { fields, .. }) = (&program.environment, &e.env) {
-                    for f in schema.fields.iter().filter(|f| f.default.is_none()) {
-                        pin(&enc.vals, &fields[&f.name], gen(&mut rng, &f.ty).as_ref(), &mut pins);
+                    step: 0,
+                    timestamp: 0.into(),
+                    tool_call_id: "c".into(),
+                    payload,
+                },
+                history: Vec::new(),
+                environment: env,
+            };
+            let eval = evaluate_ir(&program, &input);
+            let outcome = |id: &str| eval.policies[index(id)].outcome;
+            for f in report.findings.iter().filter(|f| f.tool == tool.name) {
+                let p = &f.policies;
+                let ok = match f.kind {
+                    FindingKind::DeadPolicy => outcome(&p[0]) == Outcome::NotApplicable,
+                    FindingKind::NeverPasses => outcome(&p[0]) != Outcome::Pass,
+                    FindingKind::NeverFails => matches!(outcome(&p[0]), Outcome::NotApplicable | Outcome::Pass),
+                    FindingKind::ConflictingPolicies => {
+                        !(outcome(&p[0]) == Outcome::Pass && outcome(&p[1]) == Outcome::Pass)
                     }
-                }
-                solver.push();
-                for p in &pins {
-                    solver.assert(p);
-                }
-                assert_eq!(solver.check(), SatResult::Sat, "seed {seed}: pinned input rejected");
-                let model = solver.get_model().expect("model");
-                agree(&enc, program, tool, &policies, &e, &model);
-                solver.pop(1).expect("pop");
+                    FindingKind::CoveredPolicy => {
+                        let d = |id: &str| eval.policies[index(id)].decision.map(severity);
+                        d(&p[0]).is_none() || d(&p[1]) >= d(&p[0])
+                    }
+                    FindingKind::OutcomeIgnored | FindingKind::DuplicatePolicy => true,
+                };
+                assert!(ok, "{} contradicted (tool {t}) by {input:#?}\n{eval:#?}", f.kind.label());
             }
         }
     }
+}
 
-    fn program(source: &str) -> CompiledPolicyProgramIr {
-        compile_sensys_source(source, ctx()).expect("compiles")
+#[test]
+fn random_inputs_never_contradict_a_warning() {
+    for (i, f) in fixtures().into_iter().enumerate() {
+        assert_sound(f, 7 + i as u64);
     }
+}
 
-    const REFUNDS: &str = r#"SENSYS 1
-TOOL verify_refund_candidate {
-  ARGS { case_id: string customer_id: string }
-  RESULT { eligible: boolean verification_id: string }
-}
-TOOL approve_refund {
-  ARGS { case_id: string }
-  RESULT { approved: boolean approval_id: string }
-}
-TOOL send_refund {
-  ARGS { case_id: string customer_id: string amount: number verification_id: string approval_id: string? }
-  RESULT { refund_id: string }
-}
-ENV {
-  daily_refund_limit: number = 1000
-  blocked_customers: array<string>
-}
-AGENTS { support_agent compliance_agent }
-RUNTIME { UNMATCHED_TOOL: ALLOW }
+// ---- The documented examples raise no warnings. ----
 
-POLICY refund_requires_verification {
-  WHEN send_refund.PROPOSED
-  LET verification = SELECT LATEST v
-    FROM verify_refund_candidate.COMPLETED AS v
-    WHERE v.args.case_id == event.args.case_id
-    WHERE v.args.customer_id == event.args.customer_id
-    BEFORE event.step
-  REQUIRE verification EXISTS
-  REQUIRE verification.result.eligible
-  REQUIRE verification.result.verification_id == event.args.verification_id
-  ON PASS ALLOW ON FAIL BLOCK
-}
-POLICY high_value_refund_requires_compliance {
-  WHEN send_refund.PROPOSED WHERE event.args.amount > 500
-  LET approval = SELECT LATEST a
-    FROM approve_refund.COMPLETED AS a
-    WHERE a.metadata.agent_id == "compliance_agent"
-    WHERE a.args.case_id == event.args.case_id
-    WHERE a.result.approved
-    BEFORE event.step
-  REQUIRE approval EXISTS
-  REQUIRE approval.result.approval_id == event.args.approval_id
-  ON PASS ALLOW ON FAIL REQUIRE_HUMAN_APPROVAL ON MISSING REQUIRE_HUMAN_APPROVAL
-}
-POLICY prevent_duplicate_refund {
-  WHEN send_refund.PROPOSED
-  LET previous = SELECT FIRST r
-    FROM send_refund.COMPLETED AS r
-    WHERE r.args.case_id == event.args.case_id
-    BEFORE event.step
-  REQUIRE previous NOT EXISTS
-  ON PASS ALLOW ON FAIL BLOCK
-}
-POLICY daily_refund_cap {
-  WHEN send_refund.PROPOSED
-  LET refunded_today = SELECT SUM(r.args.amount)
-    FROM send_refund.COMPLETED AS r
-    WHERE r.args.customer_id == event.args.customer_id
-    WITHIN 24h
-  REQUIRE refunded_today + event.args.amount <= env.daily_refund_limit
-  ON PASS ALLOW ON FAIL BLOCK
-}
-POLICY refund_rate_and_failure_breaker {
-  WHEN send_refund.PROPOSED
-  LET recent = SELECT COUNT() FROM send_refund.COMPLETED AS r WITHIN 1m
-  LET failures = SELECT COUNT()
-    FROM send_refund.FAILED AS f
-    WHERE f.args.customer_id == event.args.customer_id
-    WITHIN 8 STEPS
-  REQUIRE recent < 20
-  REQUIRE failures < 3
-  REQUIRE event.args.customer_id NOT IN env.blocked_customers
-  ON PASS ALLOW ON FAIL BLOCK
-}
-POLICY refund_cooldown {
-  WHEN send_refund.PROPOSED
-  LET last = SELECT LATEST r
-    FROM send_refund.COMPLETED AS r
-    WHERE r.args.customer_id == event.args.customer_id
-    BEFORE event.step
-  REQUIRE last NOT EXISTS OR event.metadata.timestamp - last.metadata.timestamp >= 15m
-  ON PASS ALLOW ON FAIL WARN
-}
-"#;
-
-    #[test]
-    fn refund_examples_replay() {
-        let n = replay(&program(REFUNDS), 3);
-        assert!(n >= 15, "only {n} models replayed");
-        differential(&program(REFUNDS), 3, 300);
-    }
-
-    #[test]
-    fn aggregates_faults_and_selection_replay() {
-        let source = r#"SENSYS 1
-TOOL pay {
-  ARGS { account: string amount: number note: string? tags: array<string> }
-  RESULT { fee: number? }
-}
-ENV { cap: number = 100 }
-RUNTIME { UNMATCHED_TOOL: BLOCK }
-
-POLICY min_max {
-  WHEN pay.PROPOSED
-  LET lo = SELECT MIN(p.args.amount) FROM pay.COMPLETED AS p WHERE p.args.account == event.args.account
-  LET hi = SELECT MAX(p.args.amount) FROM pay.COMPLETED AS p WITHIN 3 STEPS
-  REQUIRE lo NOT EXISTS OR event.args.amount >= lo
-  REQUIRE hi NOT EXISTS OR hi <= env.cap
-  ON PASS ALLOW ON FAIL WARN ON MISSING REQUIRE_HUMAN_APPROVAL ON ERROR BLOCK
-}
-POLICY optional_result_sum {
-  WHEN pay.PROPOSED
-  LET fees = SELECT SUM(p.result.fee) FROM pay.COMPLETED AS p BEFORE event.step
-  REQUIRE fees < 10
-  ON PASS ALLOW ON FAIL WARN ON MISSING REQUIRE_HUMAN_APPROVAL ON ERROR BLOCK
-}
-POLICY first_note {
-  WHEN pay.PROPOSED WHERE "vip" IN event.args.tags
-  LET first = SELECT FIRST p.args.note FROM pay.COMPLETED AS p WHERE p.args.amount > 0
-  REQUIRE first == event.args.note
-  ON PASS ALLOW ON FAIL WARN ON MISSING REQUIRE_HUMAN_APPROVAL ON ERROR BLOCK
-}
-POLICY faulting_filter {
-  WHEN pay.PROPOSED
-  LET big = SELECT COUNT() FROM pay.COMPLETED AS p WHERE p.args.amount > 50 WHERE p.result.fee > 1
-  REQUIRE big < 2
-  ON PASS ALLOW ON FAIL WARN ON MISSING REQUIRE_HUMAN_APPROVAL ON ERROR BLOCK
-}
-POLICY quarter_hour {
-  WHEN pay.PROPOSED
-  LET recent = SELECT COUNT() FROM pay.COMPLETED AS p WITHIN 15m
-  REQUIRE recent < 1
-  ON PASS ALLOW ON FAIL WARN
-}
-POLICY failures_divide {
-  WHEN pay.PROPOSED
-  LET failed = SELECT COUNT() FROM pay.FAILED AS f
-  REQUIRE event.args.amount / failed < 50
-  ON PASS ALLOW ON FAIL WARN ON MISSING REQUIRE_HUMAN_APPROVAL ON ERROR BLOCK
-}
-"#;
-        let n = replay(&program(source), 3);
-        assert!(n >= 15, "only {n} models replayed");
-        differential(&program(source), 3, 300);
-    }
+#[test]
+fn documented_examples_are_quiet() {
+    let doc = include_str!("../../../internal/docs/sensys-examples.mdx");
+    let blocks: Vec<&str> = doc
+        .split("```sensys")
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap())
+        .collect();
+    assert!(blocks.len() > 1);
+    let source = blocks.concat();
+    let program = compile_sensys_source(&source, ctx()).unwrap();
+    let report = check_compiled(&program, &source);
+    assert!(report.findings.is_empty(), "{}", report.render_text());
 }

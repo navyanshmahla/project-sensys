@@ -1,136 +1,116 @@
-//! Check results and their text rendering.
+//! Check findings, grouped into problems, and their text rendering.
 use serde::Serialize;
 
 pub const CHECK_FORMAT: &str = "sensys.check.v1";
 
-/// A question asked about one tool's policies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Question {
-    /// Can the final decision for this tool be ALLOW?
-    CanAllow,
-    /// Can this policy apply (its trigger match)?
-    PolicyApplies,
-    /// Can this policy produce FAIL, MISSING or ERROR?
-    PolicyCanFail,
-    /// Can this policy change the final decision?
-    PolicyMatters,
-}
-
-/// `no` is a proof over every history and environment; `yes` comes with an example.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Answer {
-    Yes,
-    No,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Example {
-    pub event: serde_json::Value,
-    pub environment: serde_json::Value,
-    /// Earlier events, oldest first (empty when unknown or not needed).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub history: Vec<serde_json::Value>,
-    /// False when the encoding was approximated, so the example may not be
-    /// reproducible by a real history.
-    pub confirmed: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct QuestionResult {
-    pub tool: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub policy: Option<String>,
-    pub question: Question,
-    pub answer: Answer,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub example: Option<Example>,
-    /// Why the encoding over-approximates (empty when exact).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub approximated: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason_unknown: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingKind {
-    /// No proposal of the tool can ever be allowed.
-    NeverAllowed,
-    /// The policy's trigger can never match.
+    /// The trigger can never match, so the policy never applies.
     DeadPolicy,
-    /// The policy always passes when it applies.
+    /// Identical to an earlier policy.
+    DuplicatePolicy,
+    /// Whenever the policy applies, another policy already decides something
+    /// at least as severe, so this one never changes the decision.
+    CoveredPolicy,
+    /// Whenever the policy applies, a requirement fails or faults.
+    NeverPasses,
+    /// Two policies can both apply, but whenever they do, one fails.
+    ConflictingPolicies,
+    /// Whenever the policy applies, every requirement holds.
     NeverFails,
-    /// The policy never changes the final decision.
-    ShadowedPolicy,
+    /// `ON PASS` and `ON FAIL` give the same decision.
+    OutcomeIgnored,
+}
+
+impl FindingKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DeadPolicy => "dead-policy",
+            Self::DuplicatePolicy => "duplicate-policy",
+            Self::CoveredPolicy => "covered-policy",
+            Self::NeverPasses => "never-passes",
+            Self::ConflictingPolicies => "conflicting-policies",
+            Self::NeverFails => "never-fails",
+            Self::OutcomeIgnored => "outcome-ignored",
+        }
+    }
+
+    /// How much the finding matters; the most severe finding of a problem is
+    /// its headline. 1: the policy does nothing. 2: it contradicts itself or
+    /// another policy. 3: part of it is redundant.
+    pub fn tier(self) -> u8 {
+        match self {
+            Self::DeadPolicy | Self::DuplicatePolicy | Self::CoveredPolicy => 1,
+            Self::NeverPasses | Self::ConflictingPolicies => 2,
+            Self::NeverFails | Self::OutcomeIgnored => 3,
+        }
+    }
+}
+
+/// A source excerpt behind a finding (only when checked from source).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceRef {
+    pub policy: String,
+    pub line: usize,
+    pub column: usize,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Finding {
+    /// Position in `findings`.
+    pub id: usize,
+    /// The problem this finding belongs to (the `id` of its headline).
+    pub group: usize,
+    /// Whether this finding is its problem's headline.
+    pub primary: bool,
     pub kind: FindingKind,
     pub tool: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub policy: Option<String>,
+    /// The policy, or the policies a pair finding is about. For a covered
+    /// policy: the covered one, then the one covering it.
+    pub policies: Vec<String>,
     pub message: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceRef>,
+    /// Findings this one follows from.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub because: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckReport {
     pub format: &'static str,
+    /// Grouped by problem: each headline, then its notes.
     pub findings: Vec<Finding>,
-    pub results: Vec<QuestionResult>,
-    /// Tools no policy triggers on; RUNTIME.UNMATCHED_TOOL decides them.
-    pub unmatched_tools: Vec<String>,
 }
 
 impl CheckReport {
+    /// Number of problems (headlines).
+    pub fn problems(&self) -> usize {
+        self.findings.iter().filter(|f| f.primary).count()
+    }
+
     pub fn render_text(&self) -> String {
         let mut out = String::new();
-        if self.findings.is_empty() {
-            out.push_str("No conflicts found.\n");
-        }
         for f in &self.findings {
-            let label = match f.kind {
-                FindingKind::NeverAllowed => "never-allowed",
-                FindingKind::DeadPolicy => "dead-policy",
-                FindingKind::NeverFails => "never-fails",
-                FindingKind::ShadowedPolicy => "shadowed-policy",
-            };
-            let subject = match &f.policy {
-                Some(p) => format!("{} / {p}", f.tool),
-                None => f.tool.clone(),
-            };
-            out.push_str(&format!("{label}: {subject}: {}\n", f.message));
-        }
-        let undecided: Vec<_> = self.results.iter().filter(|r| r.answer == Answer::Unknown).collect();
-        if !undecided.is_empty() {
-            out.push_str("\nCould not decide:\n");
-            for r in undecided {
-                let subject = r.policy.as_deref().map(|p| format!(" / {p}")).unwrap_or_default();
-                out.push_str(&format!(
-                    "  {:?} for {}{}{}\n",
-                    r.question,
-                    r.tool,
-                    subject,
-                    r.reason_unknown.as_deref().map(|s| format!(" ({s})")).unwrap_or_default()
-                ));
+            let (indent, label) = if f.primary { ("", "warning") } else { ("  ", "note") };
+            out.push_str(&format!("{indent}{label}[{}]: ", f.kind.label()));
+            if f.primary {
+                out.push_str(&format!("{}: ", f.tool));
+            }
+            out.push_str(&f.message);
+            out.push('\n');
+            for s in &f.sources {
+                out.push_str(&format!("{indent}  --> {}:{} {}: {}\n", s.line, s.column, s.policy, s.text));
             }
         }
-        let approximated: std::collections::BTreeSet<_> =
-            self.results.iter().flat_map(|r| r.approximated.iter()).collect();
-        if !approximated.is_empty() {
-            out.push_str("\nApproximated (proofs still hold; examples may not be reproducible):\n");
-            for a in approximated {
-                out.push_str(&format!("  {a}\n"));
-            }
-        }
-        if !self.unmatched_tools.is_empty() {
-            out.push_str(&format!(
-                "\nTools without policies (decided by RUNTIME.UNMATCHED_TOOL): {}\n",
-                self.unmatched_tools.join(", ")
-            ));
+        if self.findings.is_empty() {
+            out.push_str("No warnings.\n");
+        } else {
+            let (p, n) = (self.problems(), self.findings.len());
+            let plural = |k: usize| if k == 1 { "" } else { "s" };
+            out.push_str(&format!("{p} problem{} ({n} finding{})\n", plural(p), plural(n)));
         }
         out
     }

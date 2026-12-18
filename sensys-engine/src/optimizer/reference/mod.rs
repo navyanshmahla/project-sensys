@@ -12,11 +12,15 @@
 //! Every decision starts fresh policy-local lazy binding caches. The cache
 //! snapshots include only demanded bindings, including failed evaluations.
 
+#[cfg(test)]
 mod ir;
+#[cfg(test)]
 mod plan;
 pub(crate) mod value;
 
+#[cfg(test)]
 pub(crate) use ir::{evaluate_ir, evaluate_ir_binding};
+#[cfg(test)]
 pub(crate) use plan::{evaluate_plan, evaluate_plan_binding, evaluate_plan_with_metrics};
 pub(crate) use value::{Exact, Value};
 

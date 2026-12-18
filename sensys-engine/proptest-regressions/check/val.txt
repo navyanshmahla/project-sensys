@@ -1,7 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 018c64611dec67a0243d77dba0ecae485237b04a788e3ffff1b677ea1b2c7798 # shrinks to op = Gt, (l, r) = (Number(Exact { numerator: -2, denominator: 1 }), Number(Exact { numerator: -2, denominator: 1 }))

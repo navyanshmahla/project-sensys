@@ -1,0 +1,141 @@
+---
+title: "Policy Warnings"
+description: "Compile-time warnings for simple contradictions in .sensys policies."
+---
+
+# Policy Warnings
+
+`sensys compile` checks every policy for simple contradictions and prints
+warnings to stderr. The artifact is written as usual. `sensys check` prints only
+the warnings, as text or `--format json`, and exits 2 when there are any.
+`sensys compile --deny-warnings` exits 1 and writes no artifact when there
+are any, which is useful as a CI gate.
+
+Warnings never change runtime decisions. If policies contradict each other, the
+final decision is still the most severe decision among the policies that apply
+(see [Outcomes](/docs/sensys-syntax#outcomes)).
+
+## Warnings
+
+| Warning | Meaning |
+|---|---|
+| `dead-policy` | The `WHERE` filters can never all hold, so the policy never applies. |
+| `covered-policy` | Whenever the policy applies, another policy already decides something at least as severe, so this one never changes the decision. |
+| `never-passes` | Whenever the policy applies, a requirement fails (or faults), so `ON PASS` is unreachable. |
+| `never-fails` | Whenever the policy applies, every requirement holds and nothing can be MISSING or ERROR. |
+| `outcome-ignored` | `ON PASS` and `ON FAIL` give the same decision, so the requirements never change it. |
+| `conflicting-policies` | Two policies of one tool can both apply, but whenever both apply at least one of them fails. |
+| `duplicate-policy` | The policy has the same trigger, bindings, requirements and effects as an earlier one. |
+
+`never-passes`, `never-fails` and `outcome-ignored` are reported only for
+policies with at least one `REQUIRE`. A policy with only `WHERE` filters is a
+deliberate rule ("block when ...").
+
+```sensys
+POLICY bulk_only {
+  WHEN send_refund.PROPOSED
+  REQUIRE event.args.amount >= 1000
+  ON PASS ALLOW ON FAIL BLOCK
+}
+POLICY small_only {
+  WHEN send_refund.PROPOSED
+  REQUIRE event.args.amount <= 500
+  ON PASS ALLOW ON FAIL BLOCK
+}
+```
+
+```text
+warning[conflicting-policies]: send_refund: `bulk_only` and `small_only` can never both pass: whenever both apply, at least one of them fails
+  --> 3:11 bulk_only: REQUIRE event.args.amount >= 1000
+  --> 8:11 small_only: REQUIRE event.args.amount <= 500
+1 problem (1 finding)
+```
+
+## Problems And Notes
+
+One mistake often shows up as several findings, so findings are grouped into
+problems.
+
+- **Grouping.** A problem is about one policy, or about a pair of policies that
+  contradict each other. Its most severe finding is the headline (`warning`)
+  and the rest are `note`s under it.
+- **Severity tiers**, most severe first:
+  1. The policy does nothing: `dead-policy`, `duplicate-policy`,
+     `covered-policy`.
+  2. A contradiction: `never-passes`, `conflicting-policies`.
+  3. A redundant part: `never-fails`, `outcome-ignored`.
+- **Ordering.** Problems are ordered by tier, then by where their first policy
+  appears in the file.
+- **Conflicts that follow from coverage.** When a conflict between two
+  policies only exists because one covers the other, the conflict is a note
+  under the covered policy. Its `because` points at the coverage finding.
+
+```text
+warning[covered-policy]: send_refund: `review_huge_refunds` never changes the decision: whenever it applies, `cap_small_refunds` already decides BLOCK
+  --> 44:9 review_huge_refunds: WHERE event.args.amount > 10000
+  --> 45:11 review_huge_refunds: REQUIRE event.args.amount > 100
+  --> 30:11 cap_small_refunds: REQUIRE event.args.amount <= 500
+  note[conflicting-policies]: `cap_small_refunds` and `review_huge_refunds` can never both pass: ...
+  note[never-fails]: `review_huge_refunds` can never fail: whenever it applies, its requirements hold
+  note[outcome-ignored]: `review_huge_refunds` decides REQUIRE_HUMAN_APPROVAL on both PASS and FAIL, ...
+```
+
+When two policies cover each other, only the later one is reported, as covered
+by the earlier one.
+
+JSON output (`sensys check --format json`) keeps a flat list in the same
+order. Each finding has these fields:
+
+- `id`;
+- `group`, the `id` of its problem's headline;
+- `primary`, true for headlines;
+- `because`, the ids of the findings it follows from.
+
+## What The Checker Understands
+
+The checker reasons only about the proposed event and the environment. It
+never models history. It understands:
+
+- Comparisons between a field and a constant: `==`, `!=`, and `<`, `<=`, `>`,
+  `>=` for numbers and durations.
+- `IN` / `NOT IN` a constant list.
+- `EXISTS` / `NOT EXISTS` on a field.
+- Boolean fields used as conditions.
+- `AND`, `OR`, `NOT`, and constant expressions.
+
+The fields it understands are scalar (`string`, `number`, `boolean`,
+`duration`) fields of `event.args`, including fields of required nested
+objects, plus `event.tool_call_id`, `event.metadata.agent_id`,
+`event.metadata.run_id` and `env` fields.
+
+Constants are evaluated with the reference evaluator's own value semantics.
+Faults follow the evaluator: an absent optional field is MISSING, and ordering
+values of different types is an ERROR.
+
+## Silent When Unsure
+
+Everything else is opaque, and the checker assumes it may be TRUE, FALSE,
+MISSING or ERROR. That includes:
+
+- bindings;
+- quantifiers;
+- arithmetic on fields;
+- comparisons between two fields;
+- ordering on strings;
+- arrays;
+- `any` fields;
+- fields under an optional object.
+
+Every warning claims that something is impossible. Opaque parts only make more
+things possible, so they can hide a warning but never cause a wrong one. A
+contradiction that needs history to see, such as `REQUIRE n >= 2` and
+`REQUIRE n < 1` on a `COUNT()` binding, is not reported.
+
+Environment fields are free values of their declared type: a deployment may
+override a default, so `env.limit = 1000` does not make `env.limit != 1000`
+impossible.
+
+Answers are deterministic. Formulas are kept in disjunctive normal form with a
+fixed cap of 256 cubes. Past the cap, the expression becomes opaque, or the
+question gets no answer and so no warning. No solver and no timeout are
+involved.

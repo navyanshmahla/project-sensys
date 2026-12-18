@@ -281,40 +281,88 @@ fn stderr(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).to_string()
 }
 
-#[cfg(feature = "check")]
-#[test]
-fn check_reports_conflicts_with_exit_code_two() {
-    let source = unique_temp_path("check_conflict.sensys");
-    fs::write(
-        &source,
-        r#"SENSYS 1
+const CONFLICTING: &str = r#"SENSYS 1
 TOOL send_refund { ARGS { amount: number } }
 POLICY bulk_only { WHEN send_refund.PROPOSED REQUIRE event.args.amount >= 1000 ON PASS ALLOW ON FAIL BLOCK }
 POLICY small_only { WHEN send_refund.PROPOSED REQUIRE event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }
-"#,
-    )
-    .unwrap();
+"#;
+
+#[test]
+fn check_reports_warnings_with_exit_code_two() {
+    let source = unique_temp_path("check_conflict.sensys");
+    fs::write(&source, CONFLICTING).unwrap();
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_sensys")).arg("check").arg(&source).args(args).output().unwrap()
     };
     let text = run(&[]);
     assert_eq!(text.status.code(), Some(2), "{}", stderr(&text));
-    assert!(stdout(&text).contains("never-allowed: send_refund"), "{}", stdout(&text));
+    let out = stdout(&text);
+    assert!(out.contains("warning[conflicting-policies]: send_refund"), "{out}");
+    assert!(out.contains("--> 3:"), "{out}");
+    assert!(out.contains("bulk_only: REQUIRE event.args.amount >= 1000"), "{out}");
     let json = run(&["--format", "json"]);
     assert_eq!(json.status.code(), Some(2));
     let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(report["format"], "sensys.check.v1");
-    assert_eq!(report["findings"][0]["kind"], "never_allowed");
+    assert_eq!(report["findings"][0]["kind"], "conflicting_policies");
+    assert_eq!(report["findings"][0]["policies"], serde_json::json!(["bulk_only", "small_only"]));
     assert!(!run(&["--format", "xml"]).status.success());
-    assert!(!run(&["--timeout", "soon"]).status.success());
+    assert!(!run(&["--timeout", "10"]).status.success());
 }
 
-#[cfg(feature = "check")]
 #[test]
 fn check_passes_consistent_policies() {
     let source = unique_temp_path("check_ok.sensys");
     fs::write(&source, refund_source()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_sensys")).arg("check").arg(&source).output().unwrap();
     assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
-    assert!(stdout(&output).contains("No conflicts found."));
+    assert!(stdout(&output).contains("No warnings."));
 }
+
+#[test]
+fn compile_prints_warnings_to_stderr_and_still_succeeds() {
+    let source = unique_temp_path("compile_warn.sensys");
+    fs::write(&source, CONFLICTING).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_sensys")).arg("compile").arg(&source).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(stderr(&output).contains("warning[conflicting-policies]"), "{}", stderr(&output));
+    let artifact: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(artifact["bundle"]["policies"].as_array().unwrap().len(), 2);
+
+    let clean = unique_temp_path("compile_clean.sensys");
+    fs::write(&clean, refund_source()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_sensys")).arg("compile").arg(&clean).output().unwrap();
+    assert!(output.status.success());
+    assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+}
+
+#[test]
+fn compile_deny_warnings_fails_without_writing_output() {
+    let source = unique_temp_path("deny_warn.sensys");
+    let dest = unique_temp_path("deny_warn.json");
+    fs::write(&source, CONFLICTING).unwrap();
+    let _ = fs::remove_file(&dest);
+    let output = Command::new(env!("CARGO_BIN_EXE_sensys"))
+        .arg("compile")
+        .arg(&source)
+        .args(["--deny-warnings", "--out"])
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("--deny-warnings"), "{}", stderr(&output));
+    assert!(!dest.exists());
+
+    let clean = unique_temp_path("deny_clean.sensys");
+    fs::write(&clean, refund_source()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_sensys"))
+        .arg("compile")
+        .arg(&clean)
+        .args(["--deny-warnings", "--out"])
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(dest.exists());
+}
+

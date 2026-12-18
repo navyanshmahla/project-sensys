@@ -18,7 +18,8 @@ fn main() {
     }
 }
 
-/// Exit codes: 0 success, 1 error, 2 `check` found conflicts.
+/// Exit codes: 0 success, 1 error (or warnings with `compile --deny-warnings`),
+/// 2 `check` found warnings.
 fn run() -> Result<i32, String> {
     let mut args = env::args().skip(1);
     let Some(command) = args.next() else {
@@ -26,7 +27,7 @@ fn run() -> Result<i32, String> {
     };
 
     match command.as_str() {
-        "compile" => compile(args.collect()).map(|_| 0),
+        "compile" => compile(args.collect()),
         "plan" => plan(args.collect()).map(|_| 0),
         "hash" => hash(args.collect()).map(|_| 0),
         "check" => check(args.collect()),
@@ -38,12 +39,10 @@ fn run() -> Result<i32, String> {
     }
 }
 
-#[cfg(feature = "check")]
 fn check(args: Vec<String>) -> Result<i32, String> {
-    use sensys_engine::check::{check_sensys_source, CheckOptions};
+    use sensys_engine::check::check_sensys_source;
     let mut input = None;
     let mut json = false;
-    let mut options = CheckOptions::default();
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -56,20 +55,6 @@ fn check(args: Vec<String>) -> Result<i32, String> {
                         return Err(format!("unknown format `{other}`; expected `text` or `json`"))
                     }
                 };
-            }
-            "--timeout" => {
-                index += 1;
-                let value = value_arg(&args, index, "--timeout")?;
-                options.timeout_ms = value
-                    .parse()
-                    .map_err(|_| format!("invalid --timeout `{value}`; expected milliseconds"))?;
-            }
-            "--max-rows" => {
-                index += 1;
-                let value = value_arg(&args, index, "--max-rows")?;
-                options.max_rows = value
-                    .parse()
-                    .map_err(|_| format!("invalid --max-rows `{value}`; expected a row count"))?;
             }
             value if value.starts_with('-') => {
                 return Err(format!("unknown option `{value}`\n\n{}", usage()));
@@ -93,7 +78,6 @@ fn check(args: Vec<String>) -> Result<i32, String> {
             version: "0.1.0".into(),
             environment_id: "default".into(),
         },
-        &options,
     )?;
     if json {
         let bytes = serde_json::to_string_pretty(&report).map_err(|err| err.to_string())?;
@@ -104,12 +88,7 @@ fn check(args: Vec<String>) -> Result<i32, String> {
     Ok(if report.findings.is_empty() { 0 } else { 2 })
 }
 
-#[cfg(not(feature = "check"))]
-fn check(_args: Vec<String>) -> Result<i32, String> {
-    Err("`check` needs sensys-engine built with the `check` feature".into())
-}
-
-fn compile(args: Vec<String>) -> Result<(), String> {
+fn compile(args: Vec<String>) -> Result<i32, String> {
     let mut input = None;
     let mut output = None;
     let mut bundle_id = None;
@@ -117,6 +96,7 @@ fn compile(args: Vec<String>) -> Result<(), String> {
     let mut environment_id = "default".to_string();
     let mut format = OutputFormat::Json;
     let mut print_hash = false;
+    let mut deny_warnings = false;
 
     let mut index = 0;
     while index < args.len() {
@@ -144,6 +124,9 @@ fn compile(args: Vec<String>) -> Result<(), String> {
             "--print-hash" => {
                 print_hash = true;
             }
+            "--deny-warnings" => {
+                deny_warnings = true;
+            }
             value if value.starts_with('-') => {
                 return Err(format!("unknown option `{value}`\n\n{}", usage()));
             }
@@ -168,6 +151,15 @@ fn compile(args: Vec<String>) -> Result<(), String> {
     };
 
     let compiled = compile_sensys_source(&source, ctx).map_err(|err| err.to_string())?;
+    // Warnings go to stderr so the artifact on stdout stays machine-readable.
+    let warnings = sensys_engine::check::check_compiled(&compiled, &source);
+    if !warnings.findings.is_empty() {
+        eprint!("{}", warnings.render_text());
+        if deny_warnings {
+            eprintln!("error: refusing to write the artifact: warnings are denied (--deny-warnings)");
+            return Ok(1);
+        }
+    }
     let artifact = match format {
         OutputFormat::Json => {
             to_debug_json(&compiled).map_err(|err| format!("failed to serialize JSON: {err}"))?
@@ -193,7 +185,7 @@ fn compile(args: Vec<String>) -> Result<(), String> {
         println!("sha256:{}", sha256_hex(&artifact));
     }
 
-    Ok(())
+    Ok(0)
 }
 
 fn plan(args: Vec<String>) -> Result<(), String> {
@@ -298,10 +290,10 @@ fn infer_bundle_id(path: &Path) -> String {
 
 fn usage() -> String {
     r#"Usage:
-  sensys compile <path.sensys> [--format json|cbor] [--out compiled.json|compiled.sensysc] [--bundle-id id] [--version version] [--environment-id id] [--print-hash]
+  sensys compile <path.sensys> [--format json|cbor] [--out compiled.json|compiled.sensysc] [--bundle-id id] [--version version] [--environment-id id] [--print-hash] [--deny-warnings]
   sensys hash <artifact>
   sensys plan <path.sensys> [--stage physical|incremental] [--out plan.json]
-  sensys check <path.sensys> [--format text|json] [--timeout ms] [--max-rows n]
+  sensys check <path.sensys> [--format text|json]
 
 Defaults:
   --format          json
@@ -312,9 +304,9 @@ Defaults:
 Notes:
   cbor output is canonical CBOR and requires --out.
   plan compiles SENSYS 1 into an unstable physical-plan debug report; it does not execute events.
-  check looks for policy conflicts (tools never allowed, dead, never-failing or shadowed
-  policies) with Z3. It exits 2 when it finds any; --timeout is per question (default 10000).
-  --max-rows bounds the history rows per tool stream when searching for examples (default 4).
+  compile prints policy warnings (dead, covered, never-passing, never-failing, conflicting or duplicate
+  policies) to stderr; with --deny-warnings it exits 1 and writes no artifact when there are any.
+  check prints only the warnings (text or json) and exits 2 when there are any.
 "#
     .trim()
     .to_string()

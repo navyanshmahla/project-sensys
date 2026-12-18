@@ -1,47 +1,41 @@
-//! Policy reconciliation (`sensys check`): a symbolic twin of the reference
-//! evaluator over Z3. For each tool it asks whether the final decision can be
-//! ALLOW and whether each policy can apply, fail, or change the decision. A
-//! "no" is a proof over every history and environment.
-mod bindings;
-mod expr;
-mod policy;
+//! Compile-time warnings for simple contradictions (`sensys check`, and the
+//! warnings `sensys compile` prints).
+//!
+//! The checker reads only the proposed event's fields, the environment and
+//! literals; it never models history. Anything it does not understand
+//! (bindings, quantifiers, arithmetic, path-to-path comparisons, `any` fields)
+//! is opaque: it may be TRUE, FALSE, MISSING or ERROR. Every warning is a
+//! claim that something is impossible, and opaque parts only make more things
+//! possible, so they can hide a warning but never cause a wrong one. Answers
+//! are deterministic: formulas have a fixed size cap instead of a timeout.
+//!
+//! Warnings never change runtime decisions.
+mod atoms;
+mod domain;
+mod formula;
 mod questions;
 mod report;
-mod symbols;
-pub(crate) mod val;
+mod source;
 
-pub use report::{Answer, CheckReport, Example, Finding, FindingKind, Question, QuestionResult, CHECK_FORMAT};
+pub use report::{CheckReport, Finding, FindingKind, SourceRef, CHECK_FORMAT};
 
 use crate::frontend::{compile_sensys_source, LoweringContext};
 use crate::policy_ir::CompiledPolicyProgramIr;
 
-#[derive(Debug, Clone)]
-pub struct CheckOptions {
-    /// Solver timeout per question, in milliseconds.
-    pub timeout_ms: u32,
-    /// History rows per (tool, status) stream when searching for examples.
-    pub max_rows: usize,
-}
-
-impl Default for CheckOptions {
-    fn default() -> Self {
-        Self { timeout_ms: 10_000, max_rows: 4 }
-    }
-}
-
 /// Compiles a `.sensys` source and checks its policies.
-pub fn check_sensys_source(
-    source: &str,
-    context: LoweringContext,
-    options: &CheckOptions,
-) -> Result<CheckReport, String> {
+pub fn check_sensys_source(source: &str, context: LoweringContext) -> Result<CheckReport, String> {
     let program = compile_sensys_source(source, context).map_err(|e| e.to_string())?;
-    Ok(check_policy_ir(&program, options))
+    Ok(check_compiled(&program, source))
 }
 
-/// Checks a compiled PolicyIR program.
-pub fn check_policy_ir(program: &CompiledPolicyProgramIr, options: &CheckOptions) -> CheckReport {
-    questions::check_program(program, options)
+/// Checks a program compiled from `source`; findings carry source excerpts.
+pub fn check_compiled(program: &CompiledPolicyProgramIr, source: &str) -> CheckReport {
+    questions::check_program(program, source::Sources::parse(source).as_ref())
+}
+
+/// Checks a compiled PolicyIR program; findings carry no source excerpts.
+pub fn check_policy_ir(program: &CompiledPolicyProgramIr) -> CheckReport {
+    questions::check_program(program, None)
 }
 
 #[cfg(test)]

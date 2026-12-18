@@ -264,3 +264,7 @@ nest. A quantifier variable may not shadow a visible name.
 (see [PolicyIR](/docs/policy-ir)), as debug JSON or canonical CBOR.
 `sensys plan policy.sensys` additionally runs the planner and optimizer and
 prints the physical plan as an unstable debug report.
+`sensys compile` also prints warnings for simple contradictions (dead, covered,
+never-passing, never-failing, conflicting or duplicate policies) without
+changing the artifact; `sensys check` prints only those warnings. See
+[Policy Warnings](/docs/sensys-warnings).
