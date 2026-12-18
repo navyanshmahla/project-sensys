@@ -4,6 +4,8 @@
 //! PolicyIR lowering, and the internal planner, optimizer and physical plan.
 
 pub mod artifact;
+#[cfg(feature = "check")]
+pub mod check;
 pub mod diagnostic;
 #[allow(dead_code)]
 pub(crate) mod incremental_algebra;

@@ -280,3 +280,41 @@ fn incremental_stage_rejects_invalid_source_without_writing_output() {
 fn stderr(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).to_string()
 }
+
+#[cfg(feature = "check")]
+#[test]
+fn check_reports_conflicts_with_exit_code_two() {
+    let source = unique_temp_path("check_conflict.sensys");
+    fs::write(
+        &source,
+        r#"SENSYS 1
+TOOL send_refund { ARGS { amount: number } }
+POLICY bulk_only { WHEN send_refund.PROPOSED REQUIRE event.args.amount >= 1000 ON PASS ALLOW ON FAIL BLOCK }
+POLICY small_only { WHEN send_refund.PROPOSED REQUIRE event.args.amount <= 500 ON PASS ALLOW ON FAIL BLOCK }
+"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_sensys")).arg("check").arg(&source).args(args).output().unwrap()
+    };
+    let text = run(&[]);
+    assert_eq!(text.status.code(), Some(2), "{}", stderr(&text));
+    assert!(stdout(&text).contains("never-allowed: send_refund"), "{}", stdout(&text));
+    let json = run(&["--format", "json"]);
+    assert_eq!(json.status.code(), Some(2));
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["format"], "sensys.check.v1");
+    assert_eq!(report["findings"][0]["kind"], "never_allowed");
+    assert!(!run(&["--format", "xml"]).status.success());
+    assert!(!run(&["--timeout", "soon"]).status.success());
+}
+
+#[cfg(feature = "check")]
+#[test]
+fn check_passes_consistent_policies() {
+    let source = unique_temp_path("check_ok.sensys");
+    fs::write(&source, refund_source()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_sensys")).arg("check").arg(&source).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+    assert!(stdout(&output).contains("No conflicts found."));
+}

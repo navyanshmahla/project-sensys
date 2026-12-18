@@ -9,28 +9,104 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 fn main() {
-    if let Err(err) = run() {
-        eprintln!("error: {err}");
-        process::exit(1);
+    match run() {
+        Ok(code) => process::exit(code),
+        Err(err) => {
+            eprintln!("error: {err}");
+            process::exit(1);
+        }
     }
 }
 
-fn run() -> Result<(), String> {
+/// Exit codes: 0 success, 1 error, 2 `check` found conflicts.
+fn run() -> Result<i32, String> {
     let mut args = env::args().skip(1);
     let Some(command) = args.next() else {
         return Err(usage());
     };
 
     match command.as_str() {
-        "compile" => compile(args.collect()),
-        "plan" => plan(args.collect()),
-        "hash" => hash(args.collect()),
+        "compile" => compile(args.collect()).map(|_| 0),
+        "plan" => plan(args.collect()).map(|_| 0),
+        "hash" => hash(args.collect()).map(|_| 0),
+        "check" => check(args.collect()),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
-            Ok(())
+            Ok(0)
         }
         _ => Err(usage()),
     }
+}
+
+#[cfg(feature = "check")]
+fn check(args: Vec<String>) -> Result<i32, String> {
+    use sensys_engine::check::{check_sensys_source, CheckOptions};
+    let mut input = None;
+    let mut json = false;
+    let mut options = CheckOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--format" => {
+                index += 1;
+                json = match value_arg(&args, index, "--format")?.as_str() {
+                    "json" => true,
+                    "text" => false,
+                    other => {
+                        return Err(format!("unknown format `{other}`; expected `text` or `json`"))
+                    }
+                };
+            }
+            "--timeout" => {
+                index += 1;
+                let value = value_arg(&args, index, "--timeout")?;
+                options.timeout_ms = value
+                    .parse()
+                    .map_err(|_| format!("invalid --timeout `{value}`; expected milliseconds"))?;
+            }
+            "--max-rows" => {
+                index += 1;
+                let value = value_arg(&args, index, "--max-rows")?;
+                options.max_rows = value
+                    .parse()
+                    .map_err(|_| format!("invalid --max-rows `{value}`; expected a row count"))?;
+            }
+            value if value.starts_with('-') => {
+                return Err(format!("unknown option `{value}`\n\n{}", usage()));
+            }
+            value => {
+                if input.is_some() {
+                    return Err(format!("unexpected argument `{value}`\n\n{}", usage()));
+                }
+                input = Some(PathBuf::from(value));
+            }
+        }
+        index += 1;
+    }
+    let input = input.ok_or_else(usage)?;
+    let source = fs::read_to_string(&input)
+        .map_err(|err| format!("failed to read `{}`: {err}", input.display()))?;
+    let report = check_sensys_source(
+        &source,
+        LoweringContext {
+            policy_bundle_id: infer_bundle_id(&input),
+            version: "0.1.0".into(),
+            environment_id: "default".into(),
+        },
+        &options,
+    )?;
+    if json {
+        let bytes = serde_json::to_string_pretty(&report).map_err(|err| err.to_string())?;
+        println!("{bytes}");
+    } else {
+        print!("{}", report.render_text());
+    }
+    Ok(if report.findings.is_empty() { 0 } else { 2 })
+}
+
+#[cfg(not(feature = "check"))]
+fn check(_args: Vec<String>) -> Result<i32, String> {
+    Err("`check` needs sensys-engine built with the `check` feature".into())
 }
 
 fn compile(args: Vec<String>) -> Result<(), String> {
@@ -225,6 +301,7 @@ fn usage() -> String {
   sensys compile <path.sensys> [--format json|cbor] [--out compiled.json|compiled.sensysc] [--bundle-id id] [--version version] [--environment-id id] [--print-hash]
   sensys hash <artifact>
   sensys plan <path.sensys> [--stage physical|incremental] [--out plan.json]
+  sensys check <path.sensys> [--format text|json] [--timeout ms] [--max-rows n]
 
 Defaults:
   --format          json
@@ -235,6 +312,9 @@ Defaults:
 Notes:
   cbor output is canonical CBOR and requires --out.
   plan compiles SENSYS 1 into an unstable physical-plan debug report; it does not execute events.
+  check looks for policy conflicts (tools never allowed, dead, never-failing or shadowed
+  policies) with Z3. It exits 2 when it finds any; --timeout is per question (default 10000).
+  --max-rows bounds the history rows per tool stream when searching for examples (default 4).
 "#
     .trim()
     .to_string()

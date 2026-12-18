@@ -18,6 +18,12 @@ num-traits = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+z3 = { version = "0.25", optional = true, features = ["gh-release"] }
+
+[features]
+default = ["check"]
+# Policy reconciliation (`sensys check`). Downloads the official Z3 release on first build.
+check = ["dep:z3"]
 
 [dev-dependencies]
 proptest = "1"
