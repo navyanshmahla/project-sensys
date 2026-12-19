@@ -18,6 +18,7 @@
             "pages": [
               "docs/index",
               "docs/sensys-syntax",
+              "docs/sensys-warnings",
               "docs/sensys-examples",
               "docs/policy-ir",
               "docs/physical-benchmarks",

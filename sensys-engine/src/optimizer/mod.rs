@@ -7,7 +7,8 @@ mod scalar;
 pub(crate) mod search;
 mod walk;
 
-#[cfg(test)]
+/// Test-only interpreters; the scalar value semantics (`reference::value`)
+/// are also used by `check` for constant folding.
 pub(crate) mod reference;
 #[cfg(test)]
 mod tests;

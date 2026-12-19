@@ -3,8 +3,19 @@ use crate::span::SourceSpan;
 use crate::diagnostic::ParseError;
 use crate::lexer::{lex_sensys, Token, TokenKind};
 
+/// Most errors one parse reports before giving up.
+pub const MAX_ERRORS: usize = 20;
+
 pub fn parse_sensys(source: &str) -> Result<ProgramAst, ParseError> {
-    let tokens = lex_sensys(source).map_err(|e| ParseError::new(e.message, e.span))?;
+    parse_sensys_all(source).map_err(|mut errors| errors.remove(0))
+}
+
+/// Parses, recovering after an error at the next top-level declaration
+/// (`TOOL`, `ENV`, `AGENTS`, `RUNTIME` or `POLICY` at the start of a line), so
+/// one run reports an error in each broken declaration (at most `MAX_ERRORS`).
+pub fn parse_sensys_all(source: &str) -> Result<ProgramAst, Vec<ParseError>> {
+    let tokens = lex_sensys(source)
+        .map_err(|e| vec![ParseError { message: e.message, span: e.span, hints: e.hints }])?;
     Parser::new(tokens).parse_program()
 }
 
@@ -50,45 +61,76 @@ impl Parser {
         }
     }
 
-    fn parse_program(&mut self) -> Result<ProgramAst, ParseError> {
-        let start = self.parse_header()?;
-        let mut tools = Vec::new();
-        let mut env = None;
-        let mut agents = None;
-        let mut runtime = None;
-        let mut policies = Vec::new();
+    fn parse_program(&mut self) -> Result<ProgramAst, Vec<ParseError>> {
+        let start = self.parse_header().map_err(|e| vec![e])?;
+        let mut program = ProgramAst {
+            tools: Vec::new(),
+            env: None,
+            agents: None,
+            runtime: None,
+            policies: Vec::new(),
+            span: start,
+        };
+        let mut errors = Vec::new();
         while !self.eof() {
-            if self.at_word("TOOL") {
-                tools.push(self.parse_tool()?);
-            } else if self.at_word("ENV") {
-                if env.is_some() {
-                    return Err(self.err("duplicate `ENV` declaration"));
+            let before = self.index;
+            if let Err(e) = self.parse_item(&mut program) {
+                errors.push(e);
+                if errors.len() >= MAX_ERRORS {
+                    break;
                 }
-                env = Some(self.parse_env()?);
-            } else if self.at_word("AGENTS") {
-                if agents.is_some() {
-                    return Err(self.err("duplicate `AGENTS` declaration"));
-                }
-                agents = Some(self.parse_agents()?);
-            } else if self.at_word("RUNTIME") {
-                if runtime.is_some() {
-                    return Err(self.err("duplicate `RUNTIME` declaration"));
-                }
-                runtime = Some(self.parse_runtime()?);
-            } else if self.at_word("POLICY") {
-                policies.push(self.parse_policy()?);
-            } else {
-                return Err(self.err("expected TOOL, ENV, AGENTS, RUNTIME, or POLICY"));
+                self.recover(before);
             }
         }
-        Ok(ProgramAst {
-            tools,
-            env,
-            agents,
-            runtime,
-            policies,
-            span: join(start, self.previous_span()),
-        })
+        program.span = join(start, self.previous_span());
+        if errors.is_empty() {
+            Ok(program)
+        } else {
+            Err(errors)
+        }
+    }
+
+    fn parse_item(&mut self, program: &mut ProgramAst) -> Result<(), ParseError> {
+        if self.at_word("TOOL") {
+            program.tools.push(self.parse_tool()?);
+        } else if self.at_word("ENV") {
+            if program.env.is_some() {
+                return Err(self.err("duplicate `ENV` declaration"));
+            }
+            program.env = Some(self.parse_env()?);
+        } else if self.at_word("AGENTS") {
+            if program.agents.is_some() {
+                return Err(self.err("duplicate `AGENTS` declaration"));
+            }
+            program.agents = Some(self.parse_agents()?);
+        } else if self.at_word("RUNTIME") {
+            if program.runtime.is_some() {
+                return Err(self.err("duplicate `RUNTIME` declaration"));
+            }
+            program.runtime = Some(self.parse_runtime()?);
+        } else if self.at_word("POLICY") {
+            program.policies.push(self.parse_policy()?);
+        } else {
+            return Err(self.unexpected("expected TOOL, ENV, AGENTS, RUNTIME, or POLICY", &TOP_LEVEL));
+        }
+        Ok(())
+    }
+
+    /// Whether the current token starts a top-level declaration on a new line.
+    fn at_declaration(&self) -> bool {
+        let t = self.current();
+        let starts_line = self.index == 0 || self.tokens[self.index - 1].span.line < t.span.line;
+        starts_line && matches!(&t.kind, TokenKind::Ident(w) if TOP_LEVEL.contains(&w.as_str()))
+    }
+
+    /// Skips to the next top-level declaration, always moving forward.
+    fn recover(&mut self, before: usize) {
+        if self.index == before {
+            self.advance();
+        }
+        while !self.eof() && !self.at_declaration() {
+            self.advance();
+        }
     }
 
     fn parse_tool(&mut self) -> Result<ToolDeclAst, ParseError> {
@@ -204,7 +246,7 @@ impl Parser {
     fn parse_policy(&mut self) -> Result<PolicyAst, ParseError> {
         let start = self.expect_word("POLICY")?.span;
         let id = self.ident("policy id")?;
-        self.expect(TokenKind::LBrace, "`{`")?;
+        let open = self.expect(TokenKind::LBrace, "`{`")?.span;
         let mut description = None;
         if self.take_word("DESCRIPTION") {
             description = Some(self.string("description")?);
@@ -229,6 +271,7 @@ impl Parser {
         let mut missing = None;
         let mut error = None;
         let mut effect_span = trigger.span;
+        let (mut pass_span, mut fail_span) = (trigger.span, trigger.span);
         while !self.at(&TokenKind::RBrace) {
             if self.take_word("LET") {
                 let bind_start = self.previous_span();
@@ -245,17 +288,31 @@ impl Parser {
                 let effect = self.parse_effect()?;
                 effect_span = join(on_start, self.previous_span());
                 match target.as_str() {
-                    "PASS" if pass.is_none() => pass = Some(effect),
-                    "FAIL" if fail.is_none() => fail = Some(effect),
+                    "PASS" if pass.is_none() => {
+                        pass = Some(effect);
+                        pass_span = effect_span;
+                    }
+                    "FAIL" if fail.is_none() => {
+                        fail = Some(effect);
+                        fail_span = effect_span;
+                    }
                     "MISSING" if missing.is_none() => missing = Some(effect),
                     "ERROR" if error.is_none() => error = Some(effect),
                     "PASS" | "FAIL" | "MISSING" | "ERROR" => {
                         return Err(self.err_prev("duplicate policy outcome effect"))
                     }
-                    _ => return Err(self.err_prev("expected PASS, FAIL, MISSING, or ERROR")),
+                    other => {
+                        return Err(self
+                            .err_prev("expected PASS, FAIL, MISSING, or ERROR")
+                            .maybe_help(did_you_mean(other, &OUTCOMES)))
+                    }
                 }
+            } else if self.eof() || self.at_declaration() {
+                return Err(self
+                    .unexpected(format!("unclosed `{{` of POLICY `{id}`"), &[])
+                    .note("the policy's `{` opened here", open));
             } else {
-                return Err(self.err("expected LET, REQUIRE, ON, or `}`"));
+                return Err(self.unexpected("expected LET, REQUIRE, ON, or `}`", &POLICY_BODY));
             }
         }
         let end = self.expect(TokenKind::RBrace, "`}`")?.span;
@@ -270,6 +327,8 @@ impl Parser {
                 on_fail: fail.ok_or_else(|| ParseError::new("missing `ON FAIL`", end))?,
                 on_missing: missing,
                 on_error: error,
+                on_pass_span: pass_span,
+                on_fail_span: fail_span,
                 span: effect_span,
             },
             span: join(start, end),
@@ -382,7 +441,11 @@ impl Parser {
                 "COMPLETED" => HistoricalStatusAst::Completed,
                 "FAILED" => HistoricalStatusAst::Failed,
                 "PROPOSED" => HistoricalStatusAst::Proposed,
-                _ => return Err(self.err_prev("expected COMPLETED or FAILED")),
+                other => {
+                    return Err(self
+                        .err_prev("expected COMPLETED or FAILED")
+                        .maybe_help(did_you_mean(other, &["COMPLETED", "FAILED"])))
+                }
             };
             RelationSourceAst::ToolStream { tool: name, status }
         } else {
@@ -497,7 +560,8 @@ impl Parser {
                     join(token.span, self.previous_span()),
                 ))
             }
-            _ => Err(ParseError::new("expected type", token.span)),
+            other => Err(ParseError::new(format!("unknown type `{other}`"), token.span)
+                .maybe_help(crate::diagnostic::suggestion(other, TYPES))),
         }
     }
 
@@ -781,10 +845,11 @@ impl Parser {
             "WARN" => Ok(EffectAst::Warn),
             "REQUIRE_HUMAN_APPROVAL" => Ok(EffectAst::RequireHumanApproval),
             "BLOCK" => Ok(EffectAst::Block),
-            _ => Err(ParseError::new(
+            other => Err(ParseError::new(
                 "expected ALLOW, WARN, REQUIRE_HUMAN_APPROVAL, or BLOCK",
                 token.span,
-            )),
+            )
+            .maybe_help(did_you_mean(other, &DECISIONS))),
         }
     }
 
@@ -822,7 +887,33 @@ impl Parser {
         let t = self.advance().clone();
         match &t.kind {
             TokenKind::Ident(v) if v == expected => Ok(t),
-            _ => Err(ParseError::new(format!("expected `{expected}`"), t.span)),
+            TokenKind::Ident(v) if v.eq_ignore_ascii_case(expected) => Err(ParseError::new(
+                format!("expected `{expected}`; keywords are uppercase"),
+                t.span,
+            )
+            .help(format!("write `{expected}`"))),
+            TokenKind::Ident(v) => Err(ParseError::new(format!("expected `{expected}`, found `{v}`"), t.span)
+                .maybe_help(did_you_mean(v, &[expected]))),
+            _ => Err(self.unexpected_at(&t, format!("expected `{expected}`"), &[])),
+        }
+    }
+
+    /// An error at the current token, with a hint when it looks like a typo
+    /// of one of `candidates`, a single `=`, or the end of the file.
+    fn unexpected(&self, msg: impl Into<String>, candidates: &[&str]) -> ParseError {
+        self.unexpected_at(self.current(), msg, candidates)
+    }
+
+    fn unexpected_at(&self, t: &Token, msg: impl Into<String>, candidates: &[&str]) -> ParseError {
+        let msg = msg.into();
+        match &t.kind {
+            TokenKind::Ident(v) => {
+                ParseError::new(format!("{msg}, found `{v}`"), t.span).maybe_help(did_you_mean(v, candidates))
+            }
+            TokenKind::Eq => ParseError::new(format!("{msg}, found `=`"), t.span)
+                .help("use `==` to compare values"),
+            TokenKind::Eof => ParseError::new(format!("{msg}, found end of file"), t.span),
+            _ => ParseError::new(msg, t.span),
         }
     }
     fn word(&mut self, label: &str) -> Result<String, ParseError> {
@@ -869,7 +960,7 @@ impl Parser {
         if t.kind == kind {
             Ok(t)
         } else {
-            Err(ParseError::new(format!("expected {label}"), t.span))
+            Err(self.unexpected_at(&t, format!("expected {label}"), &[]))
         }
     }
     fn eof(&self) -> bool {
@@ -901,6 +992,17 @@ impl Parser {
         ParseError::new(msg, self.previous_span())
     }
 }
+
+/// `did you mean `x`?` for a misspelled keyword or name.
+fn did_you_mean(word: &str, candidates: &[&str]) -> Option<String> {
+    crate::diagnostic::closest(word, candidates.iter().copied()).map(|c| format!("did you mean `{c}`?"))
+}
+
+const TOP_LEVEL: [&str; 5] = ["TOOL", "ENV", "AGENTS", "RUNTIME", "POLICY"];
+const POLICY_BODY: [&str; 4] = ["LET", "REQUIRE", "ON", "WHERE"];
+const OUTCOMES: [&str; 4] = ["PASS", "FAIL", "MISSING", "ERROR"];
+const DECISIONS: [&str; 4] = ["ALLOW", "WARN", "REQUIRE_HUMAN_APPROVAL", "BLOCK"];
+const TYPES: [&str; 9] = ["string", "number", "boolean", "timestamp", "duration", "null", "any", "array", "object"];
 
 fn aggregate_word(word: &str) -> Option<AggregateAst> {
     match word {
