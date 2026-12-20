@@ -271,6 +271,7 @@ fn translate_policy(policy: &LogicalPolicyPlan) -> Result<Rule, String> {
             error: decision_literal(policy.effects.on_error),
         },
         emit: DECISION.into(),
+        origins: None,
     })
 }
 

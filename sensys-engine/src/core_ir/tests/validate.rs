@@ -100,6 +100,7 @@ fn program_level_errors() {
         p.event_kinds[0].variants.push(EventVariant {
             key: "a".into(),
             fields: vec![],
+            origin: None,
         })
     });
     rejects("output `score` declared twice", false, |p| {

@@ -41,6 +41,8 @@ pub(crate) struct EventKindDecl {
 pub(crate) struct EventVariant {
     pub key: String,
     pub fields: Vec<FieldSchemaIr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 /// A named output; its kind (`ext::OutputKind`) says how emitted values combine.
@@ -65,6 +67,40 @@ pub(crate) struct Rule {
     pub case: Case,
     /// The output this rule's case value goes to.
     pub emit: String,
+    /// Where the rule came from, for diagnostics. Never affects meaning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origins: Option<RuleOrigins>,
+}
+
+/// A place in a front end's source: a `.sensys` span, or a Python call site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Origin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub line: usize,
+    pub column: usize,
+    /// The source text, on one line.
+    pub text: String,
+}
+
+/// Origins of a rule's parts, index-aligned with the rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RuleOrigins {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Origin>,
+    /// One per trigger filter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<Origin>,
+    /// One per check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<Origin>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lets: BTreeMap<String, Origin>,
+    /// Where the pass and fail case values were written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass: Option<Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail: Option<Origin>,
 }
 
 /// Which decided events a rule applies to: kind, then field equalities,
@@ -117,6 +153,23 @@ pub(crate) enum ExtKind {
     Output,
     Aggregate,
     Function,
+}
+
+impl CoreProgram {
+    /// The same program without diagnostics-only origins, for comparing
+    /// what two front ends produced.
+    pub(crate) fn without_origins(&self) -> Self {
+        let mut program = self.clone();
+        for rule in &mut program.rules {
+            rule.origins = None;
+        }
+        for kind in &mut program.event_kinds {
+            for variant in &mut kind.variants {
+                variant.origin = None;
+            }
+        }
+        program
+    }
 }
 
 impl Rule {

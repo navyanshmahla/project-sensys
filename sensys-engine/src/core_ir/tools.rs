@@ -89,6 +89,7 @@ pub(crate) fn tool_event_kinds(tools: &[ToolSchemaIr]) -> Vec<EventKindDecl> {
                 .map(|t| EventVariant {
                     key: t.name.clone(),
                     fields: extra(t),
+                    origin: None,
                 })
                 .collect(),
         };

@@ -190,6 +190,7 @@ pub(super) fn program(registry: &Registry) -> CoreProgram {
             error: num(0),
         },
         emit: "score".into(),
+        origins: None,
     };
     let mut program = CoreProgram {
         version: CORE_IR_VERSION,
