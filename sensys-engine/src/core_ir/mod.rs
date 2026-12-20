@@ -9,11 +9,19 @@
 //!
 //! A new feature such as a reward output is one file in `ext/` and one line
 //! in `Registry::builtin`; the IR, `validate` and `eval` do not change.
+//!
+//! `eval` is the reference semantics.
 
+pub(crate) mod eval;
 pub(crate) mod ext;
 pub(crate) mod ir;
 pub(crate) mod validate;
 
+#[cfg(test)]
+pub(crate) mod tests;
+
+#[allow(unused_imports)]
+pub(crate) use eval::{evaluate, evaluate_let, CoreEvaluation, CoreEvent, CoreInput};
 #[allow(unused_imports)]
 pub(crate) use ext::Registry;
 #[allow(unused_imports)]

@@ -153,7 +153,7 @@ impl Value {
     }
 }
 
-pub(super) fn integer(value: &str) -> EvalResult<BigInt> {
+pub(crate) fn integer(value: &str) -> EvalResult<BigInt> {
     value.parse().map_err(|_| error("invalid integer"))
 }
 

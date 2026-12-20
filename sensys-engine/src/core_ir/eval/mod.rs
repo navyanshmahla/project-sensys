@@ -1,0 +1,299 @@
+//! Reference semantics of the core IR.
+//!
+//! Evaluation is lazy: only demanded values are computed, and only demanded
+//! values can produce MISSING or ERROR. Each decision starts with empty let
+//! caches. `let EXISTS` runs only the row-determining operators. Outputs are
+//! combined through the registry; no output kind is known here.
+//!
+//! Inputs are already decoded and validated; the program is assumed valid
+//! (`validate`). Faults for malformed programs exist only so that evaluation
+//! never panics.
+
+mod expr;
+mod query;
+
+use super::error;
+use super::ext::Registry;
+use super::ir::*;
+use crate::optimizer::reference::value::literal;
+use crate::optimizer::reference::{EvalResult, Fault, Outcome, Value};
+use num_bigint::BigInt;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// One entry of the event log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CoreEvent {
+    pub kind: String,
+    pub step: u64,
+    /// Nanoseconds.
+    pub time: BigInt,
+    /// Unique and stable; the last tie-breaker.
+    pub id: String,
+    /// What paths see. Engine fields above are not copied into it.
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CoreInput {
+    /// The event being decided.
+    pub event: CoreEvent,
+    /// Earlier events, in log order.
+    pub history: Vec<CoreEvent>,
+    pub environment: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RuleEvaluation {
+    pub rule_id: String,
+    pub outcome: Outcome,
+    /// The case value, sent to `emit`; `None` when not applicable.
+    pub emitted: Option<Value>,
+    pub fault: Option<Fault>,
+    pub let_values: BTreeMap<String, EvalResult<Value>>,
+    /// Lets only ever asked `EXISTS`; their values were never computed.
+    pub let_presence: BTreeMap<String, EvalResult<bool>>,
+    pub let_evaluations: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CoreEvaluation {
+    /// Rule order, including rules that do not apply.
+    pub rules: Vec<RuleEvaluation>,
+    /// Combined value of every declared output.
+    pub outputs: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LetEvaluation {
+    pub value: EvalResult<Value>,
+    pub let_values: BTreeMap<String, EvalResult<Value>>,
+    pub let_presence: BTreeMap<String, EvalResult<bool>>,
+    pub let_evaluations: BTreeMap<String, usize>,
+}
+
+pub(crate) fn evaluate(
+    program: &CoreProgram,
+    registry: &Registry,
+    input: &CoreInput,
+) -> CoreEvaluation {
+    let mut rules = Vec::with_capacity(program.rules.len());
+    for rule in &program.rules {
+        let mut executor = Executor::new(rule, registry, input);
+        let (outcome, fault) = match executor.outcome() {
+            Ok(outcome) => (outcome, None),
+            Err(Fault::Missing) => (Outcome::Missing, Some(Fault::Missing)),
+            Err(fault) => (Outcome::Error, Some(fault)),
+        };
+        let case = match outcome {
+            Outcome::NotApplicable => None,
+            Outcome::Pass => Some(&rule.case.pass),
+            Outcome::Fail => Some(&rule.case.fail),
+            Outcome::Missing => Some(&rule.case.missing),
+            Outcome::Error => Some(&rule.case.error),
+        };
+        rules.push(RuleEvaluation {
+            rule_id: rule.id.clone(),
+            outcome,
+            emitted: case.map(|v| literal(v).unwrap_or(Value::Missing)),
+            fault,
+            let_values: executor.lets,
+            let_presence: executor.presence,
+            let_evaluations: executor.counts,
+        });
+    }
+    let mut outputs = BTreeMap::new();
+    for output in &program.outputs {
+        let default = literal(&output.default).unwrap_or(Value::Missing);
+        let emitted: Vec<Value> = program
+            .rules
+            .iter()
+            .zip(&rules)
+            .filter(|(rule, _)| rule.emit == output.name)
+            .filter_map(|(_, result)| result.emitted.clone())
+            .collect();
+        let value = match registry.output(&output.kind) {
+            Some(kind) => kind.combine(&emitted, &default),
+            None => Value::Missing,
+        };
+        outputs.insert(output.name.clone(), value);
+    }
+    CoreEvaluation { rules, outputs }
+}
+
+/// Force one let and its dependencies without evaluating the trigger or the
+/// checks. Uses fresh caches, like a new decision.
+pub(crate) fn evaluate_let(
+    rule: &Rule,
+    registry: &Registry,
+    input: &CoreInput,
+    name: &str,
+) -> LetEvaluation {
+    let mut executor = Executor::new(rule, registry, input);
+    let value = executor.let_value(name);
+    LetEvaluation {
+        value,
+        let_values: executor.lets,
+        let_presence: executor.presence,
+        let_evaluations: executor.counts,
+    }
+}
+
+struct Executor<'a> {
+    rule: &'a Rule,
+    registry: &'a Registry,
+    input: &'a CoreInput,
+    nodes: BTreeMap<NodeId, &'a Op>,
+    lets: BTreeMap<String, EvalResult<Value>>,
+    presence: BTreeMap<String, EvalResult<bool>>,
+    counts: BTreeMap<String, usize>,
+    active_lets: BTreeSet<String>,
+    active_nodes: BTreeSet<NodeId>,
+}
+
+impl<'a> Executor<'a> {
+    fn new(rule: &'a Rule, registry: &'a Registry, input: &'a CoreInput) -> Self {
+        Self {
+            rule,
+            registry,
+            input,
+            nodes: rule.nodes.iter().map(|n| (n.id, &n.op)).collect(),
+            lets: BTreeMap::new(),
+            presence: BTreeMap::new(),
+            counts: BTreeMap::new(),
+            active_lets: BTreeSet::new(),
+            active_nodes: BTreeSet::new(),
+        }
+    }
+
+    fn declared(&self, name: &str) -> EvalResult<&'a Let> {
+        self.rule
+            .lets
+            .iter()
+            .find(|l| l.name == name)
+            .ok_or_else(|| error("unknown let"))
+    }
+
+    fn let_value(&mut self, name: &str) -> EvalResult<Value> {
+        if let Some(cached) = self.lets.get(name) {
+            return cached.clone();
+        }
+        if !self.active_lets.insert(name.into()) {
+            return Err(error("cyclic binding"));
+        }
+        *self.counts.entry(name.into()).or_default() += 1;
+        let result = self
+            .declared(name)
+            .and_then(|l| self.node(l.root))
+            .and_then(Data::value);
+        self.active_lets.remove(name);
+        self.lets.insert(name.into(), result.clone());
+        result
+    }
+
+    /// `let EXISTS`. A scalar let has no rows for its consumer: it is
+    /// evaluated fully. Otherwise only the row-determining operators run.
+    fn let_exists(&mut self, name: &str) -> EvalResult<bool> {
+        if let Some(presence) = self.presence.get(name) {
+            return presence.clone();
+        }
+        let root = self.declared(name).ok().map(|l| l.root);
+        let scalar = root.and_then(|r| self.nodes.get(&r)).is_some_and(|op| {
+            matches!(
+                op,
+                Op::Materialize {
+                    mode: Cardinality::Scalar,
+                    ..
+                }
+            )
+        });
+        if scalar {
+            let result = self.let_value(name).map(|v| present(&v));
+            self.presence.insert(name.into(), result.clone());
+            return result;
+        }
+        if !self.active_lets.insert(name.into()) {
+            return Err(error("cyclic binding"));
+        }
+        *self.counts.entry(name.into()).or_default() += 1;
+        let result = match root {
+            Some(root) => self.nonempty(name, root),
+            None => Err(error("unknown let")),
+        };
+        self.active_lets.remove(name);
+        self.presence.insert(name.into(), result.clone());
+        result
+    }
+
+    fn outcome(&mut self) -> EvalResult<Outcome> {
+        let trigger = &self.rule.trigger;
+        if self.input.event.kind != trigger.kind
+            || !matches_all(&self.input.event.value, &trigger.matching)
+        {
+            return Ok(Outcome::NotApplicable);
+        }
+        let empty = Frame::default();
+        for filter in &trigger.filters {
+            if !self.eval(filter, &empty)?.boolean()? {
+                return Ok(Outcome::NotApplicable);
+            }
+        }
+        for check in &self.rule.check {
+            if !self.eval(check, &empty)?.boolean()? {
+                return Ok(Outcome::Fail);
+            }
+        }
+        Ok(Outcome::Pass)
+    }
+}
+
+/// One row while a query runs.
+#[derive(Clone, Default)]
+struct Frame {
+    aliases: BTreeMap<String, Value>,
+    /// Step and id of event rows, by alias.
+    events: BTreeMap<String, (u64, String)>,
+    /// Positions of let rows, by alias.
+    positions: BTreeMap<String, usize>,
+    groups: BTreeMap<u32, Value>,
+    aggregates: BTreeMap<u32, Value>,
+    projected: Option<Value>,
+}
+
+enum Data {
+    Rows(Vec<Frame>),
+    Value(Value),
+}
+
+impl Data {
+    fn rows(self) -> EvalResult<Vec<Frame>> {
+        match self {
+            Self::Rows(rows) => Ok(rows),
+            Self::Value(_) => Err(error("expected row relation")),
+        }
+    }
+
+    fn value(self) -> EvalResult<Value> {
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::Rows(_) => Err(error("binding is not materialized")),
+        }
+    }
+}
+
+/// `EXISTS` on arrays means non-empty; on scalars, present (`null` is present).
+fn present(value: &Value) -> bool {
+    match value {
+        Value::Missing => false,
+        Value::Array(items) => !items.is_empty(),
+        _ => true,
+    }
+}
+
+fn matches_all(value: &Value, matching: &[FieldMatch]) -> bool {
+    matching
+        .iter()
+        .all(|m| match (value.clone().path(&m.path), literal(&m.value)) {
+            (Ok(found), Ok(wanted)) => found == wanted,
+            _ => false,
+        })
+}
