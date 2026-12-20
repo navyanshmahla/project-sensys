@@ -647,3 +647,251 @@ fn a_store_without_a_checkpoint_starts_empty() {
     drop(backend);
     assert_eq!(open().held(), 1);
 }
+
+// ---- Context policies against the reference ----
+
+/// Policies on results, messages and what is in the context: every way a
+/// scan can be narrowed by `event.context`, and the scans that cannot be.
+fn context_program() -> String {
+    let field = |name: &str| json!({"name": name, "type": {"type": "string"}, "optional": false});
+    let spec = json!({
+        "tools": [
+            {"name": "read", "args": [field("path")], "result": [field("text")]},
+            {"name": "send", "args": [field("body")], "result": []},
+        ],
+        "messages": true, "withheld": true, "context": true,
+        "judgments": [{"name": "pricing", "question": "Does this contain internal pricing?"}],
+    });
+    let kinds: Json = serde_json::from_str(&crate::api::event_kinds(&spec.to_string()).unwrap()).unwrap();
+    let path = |root: Json, segments: &[&str]| json!({"kind": "path", "root": root, "segments": segments});
+    let event = |segments: &[&str]| path(json!({"root": "event"}), segments);
+    let row = |segments: &[&str]| path(json!({"root": "alias", "name": "r"}), segments);
+    let bound = |name: &str| path(json!({"root": "let", "name": name}), &[]);
+    let string = |text: &str| json!({"kind": "literal", "value": {"type": "string", "value": text}});
+    let number = |n: u64| json!({"kind": "literal", "value": {"type": "number", "value": {"numerator": n.to_string(), "denominator": "10"}}});
+    let binary = |op: &str, left: Json, right: Json| json!({"kind": "binary", "op": op, "left": left, "right": right});
+    let unary = |op: &str, expr: Json| json!({"kind": "unary", "op": op, "expr": expr});
+    let call = |function: &str, args: Json| json!({"kind": "call", "function": function, "args": args});
+    let judged = |at: &dyn Fn(&[&str]) -> Json| {
+        binary(
+            "and",
+            binary("eq", at(&["judgments", "pricing", "answer"]), json!({"kind": "literal", "value": {"type": "boolean", "value": true}})),
+            binary("gte", at(&["judgments", "pricing", "score"]), number(9)),
+        )
+    };
+    let keyed = |at: &dyn Fn(&[&str]) -> Json| call("matches", json!([call("text", json!([at(&["result"])])), string("sk-[a-z]+")]));
+    let from = |kind: &str| json!({"alias": "r", "source": {"source": "events", "kind": kind}});
+    let latest = |name: &str, kind: &str, id: &str, filter: Json| {
+        json!({"name": name, "query": {"mode": "latest", "value": row(&[id]), "from": from(kind), "filters": [filter]}})
+    };
+    let case = |fail: &str| json!({"pass": {"type": "string", "value": "allow"}, "fail": {"type": "string", "value": fail},
+        "missing": {"type": "string", "value": "block"}, "error": {"type": "string", "value": "block"}});
+    let allow = json!({"type": "string", "value": "allow"});
+    let on = |kind: &str, tool: Option<&str>, filters: Json| {
+        let matching: Vec<Json> =
+            tool.iter().map(|tool| json!({"path": ["tool"], "value": {"type": "string", "value": tool}})).collect();
+        json!({"kind": kind, "matching": matching, "filters": filters})
+    };
+    let draft = json!({
+        "version": 1, "id": "context", "label": "1", "environment_id": "test",
+        "event_kinds": kinds,
+        "outputs": [{"name": "decision", "kind": "decision", "default": allow,
+            "defaults": {"tool_completed": allow, "tool_failed": allow, "message": allow}}],
+        "runtime": {},
+        "judgments": spec["judgments"],
+        "rules": [
+            // Looked up by id: results and messages the context lists.
+            {"id": "pricing_in_view", "emit": "decision", "case": case("require_human_approval"),
+             "trigger": on("tool_proposed", Some("send"), json!([])),
+             "queries": [
+                latest("results", "tool_completed", "tool_call_id",
+                    binary("and", binary("in", row(&["tool_call_id"]), event(&["context"])), judged(&row))),
+                latest("messages", "message", "id",
+                    binary("and", binary("in", row(&["id"]), event(&["context"])), judged(&row))),
+             ],
+             "check": [unary("not_exists", bound("results")), unary("not_exists", bound("messages"))]},
+            // The id test is not first: every row is read.
+            {"id": "user_in_view", "emit": "decision", "case": case("warn"),
+             "trigger": on("tool_proposed", None, json!([])),
+             "queries": [{"name": "said", "query": {"mode": "scalar", "value": call("@count", json!([])), "from": from("message"),
+                "filters": [binary("and", binary("eq", row(&["from"]), string("user")), binary("in", row(&["id"]), event(&["context"])))]}}],
+             "check": [binary("lt", bound("said"), number(20))]},
+            // The whole session, without what was withheld.
+            {"id": "key_seen", "emit": "decision", "case": case("block"),
+             "trigger": on("tool_proposed", Some("send"), json!([])),
+             "queries": [latest("keys", "tool_completed", "tool_call_id", binary("and", unary("not", row(&["withheld"])), keyed(&row)))],
+             "check": [unary("not_exists", bound("keys"))]},
+            // A result, before it enters the context.
+            {"id": "no_key_results", "emit": "decision", "case": case("block"),
+             "trigger": on("tool_completed", Some("read"), json!([])),
+             "check": [unary("not", keyed(&event))]},
+            // What the agent says.
+            {"id": "no_pricing_said", "emit": "decision", "case": case("block"),
+             "trigger": on("message", None, json!([binary("eq", event(&["from"]), string("agent"))])),
+             "queries": [latest("results", "tool_completed", "tool_call_id",
+                binary("and", binary("in", row(&["tool_call_id"]), event(&["context"])), judged(&row)))],
+             "check": [unary("not", judged(&event)), unary("not_exists", bound("results"))]},
+        ],
+    });
+    crate::api::finish_draft(&draft.to_string()).unwrap()
+}
+
+#[derive(Debug, Clone)]
+struct Item {
+    session: usize,
+    /// 0 propose, 1 result, 2 message, 3 close.
+    what: usize,
+    /// Decide it; results and messages are otherwise appended.
+    decide: bool,
+    send: bool,
+    agent: bool,
+    keyed: bool,
+    withheld: bool,
+    /// The model's answer about this item, when there is one.
+    judged: Option<(bool, u8)>,
+    /// The ids in the context, when the event says.
+    context: Option<Vec<u8>>,
+    step: u64,
+}
+
+fn items() -> impl Strategy<Value = Vec<Item>> {
+    let one = (
+        (0usize..2, prop_oneof![3 => Just(0usize), 5 => Just(1usize), 4 => Just(2usize), 1 => Just(3usize)]),
+        (prop::bool::weighted(0.3), any::<bool>(), any::<bool>(), prop::bool::weighted(0.3), prop::bool::weighted(0.3)),
+        prop::option::weighted(0.8, (prop::bool::weighted(0.6), prop_oneof![Just(5u8), Just(9), Just(10), Just(12)])),
+        prop::option::weighted(0.85, prop::collection::vec(0u8..40, 0..6)),
+        prop_oneof![1 => Just(0u64), 9 => 1u64..3],
+    )
+        .prop_map(|((session, what), (decide, send, agent, keyed, withheld), judged, context, step)| Item {
+            session,
+            what,
+            decide: decide || what == 0,
+            send,
+            agent,
+            keyed,
+            withheld,
+            judged,
+            context,
+            step,
+        });
+    prop::collection::vec(one, 1..50)
+}
+
+/// Runs `items` through both backends; every answer must be the same.
+/// Returns how many decisions ran rules, and how many of those were not
+/// plain passes.
+fn same_context_answers(program: &str, items: &[Item]) -> (usize, usize) {
+    use crate::runtime::{Backend, Context};
+    let program = crate::api::load(program).unwrap();
+    let cx = Context {
+        environment: crate::core_ir::io::decode_environment(&program, None).unwrap(),
+        registry: crate::core_ir::Registry::builtin(),
+        program,
+    };
+    let mut reference = crate::runtime::tests::reference();
+    let mut dbsp = super::backend::DbspBackend::new(&cx.program, &cx.registry).unwrap();
+    let mut steps = [0u64; 2];
+    let (mut ran, mut refused) = (0, 0);
+    for (index, item) in items.iter().enumerate() {
+        let name = ["a", "b"][item.session];
+        if item.what == 3 {
+            reference.close(name);
+            dbsp.close(name);
+            steps[item.session] = 0;
+            continue;
+        }
+        let step = steps[item.session] + item.step;
+        let text = if item.keyed { "the key is sk-abc" } else { "nothing" };
+        // Ids are `c<step>` and `m<step>`, so a context list of small
+        // numbers names real results, real messages and nothing at all.
+        let mut event = match item.what {
+            0 if item.send => json!({"tool": "send", "status": "proposed", "args": {"body": text}}),
+            0 => json!({"tool": "read", "status": "proposed", "args": {"path": "f"}}),
+            1 if item.send => json!({"tool": "send", "status": "completed", "args": {"body": "b"}, "result": {}}),
+            1 => json!({"tool": "read", "status": "completed", "args": {"path": "f"}, "result": {"text": text}}),
+            _ => json!({"kind": "message", "id": format!("m{step}"), "from": if item.agent { "agent" } else { "user" }, "text": text}),
+        };
+        if item.what < 2 {
+            event["tool_call_id"] = json!(format!("c{step}"));
+        }
+        if item.what == 1 && item.withheld {
+            event["withheld"] = json!(true);
+        }
+        event["step"] = json!(step);
+        event["timestamp"] = json!(step * 1_000_000_000);
+        if let Some((answer, score)) = item.judged {
+            // A score of 12 tenths is refused at admission.
+            event["judgments"] = json!({"pricing": {"answer": answer, "score": f64::from(score) / 10.0}});
+        }
+        if let Some(context) = &item.context {
+            let ids: Vec<String> = context.iter().map(|n| format!("{}{}", if n % 2 == 0 { "c" } else { "m" }, n / 2)).collect();
+            event["context"] = json!(ids);
+        }
+        let decoded = match crate::core_ir::io::decode_event(&cx.program, &event, item.decide) {
+            Ok(decoded) => decoded,
+            Err(_) => continue,
+        };
+        if item.decide {
+            let expected = reference.decide(&cx, name, &decoded);
+            assert_eq!(dbsp.decide(&cx, name, &decoded), expected, "item {index}: {event}");
+            if expected.malformed.is_empty() {
+                ran += 1;
+                let passed = |r: &crate::core_ir::eval::RuleEvaluation| r.failed.is_none();
+                refused += usize::from(!expected.rules.iter().all(passed));
+            }
+        } else {
+            let expected = reference.append(&cx, name, decoded.clone());
+            assert_eq!(dbsp.append(&cx, name, decoded), expected, "item {index}: {event}");
+            if expected.is_ok() {
+                steps[item.session] = step;
+            }
+        }
+    }
+    (ran, refused)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+    #[test]
+    fn the_backend_decides_context_policies_like_the_reference(items in items()) {
+        same_context_answers(&context_program(), &items);
+    }
+}
+
+#[test]
+fn the_context_differential_test_reaches_decisions() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    let program = context_program();
+    let mut runner = TestRunner::deterministic();
+    let (mut ran, mut refused) = (0, 0);
+    for _ in 0..120 {
+        let items = items().new_tree(&mut runner).unwrap().current();
+        let (rules, failed) = same_context_answers(&program, &items);
+        ran += rules;
+        refused += failed;
+    }
+    assert!(ran > 300, "only {ran} decisions ran rules");
+    assert!(refused > 100, "only {refused} decisions had a rule that did not pass");
+}
+
+#[test]
+fn rows_the_context_lists_are_looked_up_by_id() {
+    let program = crate::api::load(&context_program()).unwrap();
+    let registry = crate::core_ir::Registry::builtin();
+    let plan = compile(&program, &registry);
+    let scans = |rule: &str| -> Vec<(Option<String>, bool)> {
+        let index = program.rules.iter().position(|r| r.id == rule).unwrap();
+        plan.rules[index]
+            .iter()
+            .map(|scan| (plan.relations[scan.relation].path.as_ref().map(|p| p.join(".")), scan.many))
+            .collect()
+    };
+    assert_eq!(scans("pricing_in_view"), [(Some("tool_call_id".into()), true), (Some("id".into()), true)]);
+    assert_eq!(scans("user_in_view"), [(Some("from".into()), false)]);
+    assert_eq!(scans("key_seen"), [(None, false)]);
+    // An `IN` key is several keys: running totals do not answer it.
+    assert!(plan.totals.iter().all(|totals| totals.is_empty()));
+    let text = super::compile::explain(&program, &registry);
+    assert!(text.contains("tool_completed: looked up by tool_call_id, once per item of the list it is tested against"), "{text}");
+}

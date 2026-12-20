@@ -274,9 +274,9 @@ struct Lookup<'a> {
 }
 
 impl<'a> Lookup<'a> {
-    /// A scan's rows in this session, and the key this decision looks up,
-    /// when it has one.
-    fn find(&self, rule: usize, node: NodeId) -> Option<(&'a Partition, Option<Vec<u8>>)> {
+    /// A scan's rows in this session, and the keys this decision looks up,
+    /// when it can: one for an `==` key, one per item for an `IN` key.
+    fn find(&self, rule: usize, node: NodeId) -> Option<(&'a Partition, Option<Vec<Vec<u8>>>)> {
         let scan = self.backend.plan.rules[rule].iter().find(|scan| scan.node == node)?;
         let partition = self.backend.views.get(&(self.session.to_string(), scan.relation as u32))?;
         let rule = &self.cx.program.rules[rule];
@@ -291,7 +291,15 @@ impl<'a> Lookup<'a> {
             .filter(|_| anchored)
             .and_then(closed)
             .filter(|value| *value != Value::Missing);
-        Some((partition, wanted.map(|value| encode_key(&[value]))))
+        let keys = match (wanted, scan.many) {
+            (Some(value), false) => Some(vec![encode_key(&[value])]),
+            (Some(Value::Array(items)), true) => {
+                Some(items.into_iter().map(|item| encode_key(&[item])).collect())
+            }
+            // Not an array: `IN` faults on the first row, so every row is read.
+            _ => None,
+        };
+        Some((partition, keys))
     }
 }
 
@@ -301,10 +309,9 @@ impl Rows for Lookup<'_> {
             return Vec::new();
         };
         match key {
-            Some(key) => {
-                let keyed = partition.by_key.get(&key);
-                let steps: BTreeSet<u64> =
-                    keyed.into_iter().flatten().chain(&partition.unkeyed).copied().collect();
+            Some(keys) => {
+                let keyed = keys.iter().filter_map(|key| partition.by_key.get(key));
+                let steps: BTreeSet<u64> = keyed.flatten().chain(&partition.unkeyed).copied().collect();
                 steps.iter().map(|step| &partition.rows[step].event).collect()
             }
             None => partition.rows.values().map(|row| &row.event).collect(),
@@ -318,7 +325,7 @@ impl Rows for Lookup<'_> {
         if !partition.unkeyed.is_empty() {
             return None;
         }
-        let key = key?;
+        let key = key?.pop()?;
         let rows = partition.by_key.get(&key)?.len();
         let sums = partition.sums.get(&key);
         let mut result = BTreeMap::new();

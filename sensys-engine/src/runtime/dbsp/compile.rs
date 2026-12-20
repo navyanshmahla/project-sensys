@@ -20,6 +20,10 @@
 //!   is plainly false for that row. `AND` stops at a false left side, so
 //!   only the first conjunct qualifies. Rows whose path has no value, and
 //!   decisions where `expr` has none, fall back to reading every row.
+//!   `row.path IN expr` is the same with one lookup per item of `expr`
+//!   (the ids in `event.context`): `IN` cannot fault when the row's side
+//!   has a value and `expr` is an array, and reads every row when it is
+//!   not one.
 //!
 //! A scan's window is checked before its filter, row by row, and a `BEFORE`
 //! anchor can fault. It faults only when the scan has rows, so a keyed
@@ -73,6 +77,8 @@ pub(crate) struct Use {
     pub relation: usize,
     /// The other side of the key equality; `None` reads every row.
     pub probe: Option<CoreExpr>,
+    /// The key test is `IN`: `probe` is an array, looked up item by item.
+    pub many: bool,
     /// A `BEFORE` anchor that must be a number for `probe` to be used.
     pub anchor: Option<CoreExpr>,
 }
@@ -141,7 +147,8 @@ pub(crate) fn compile(program: &CoreProgram, registry: &Registry) -> Plan {
             };
             let key = if keyable { key(rule, node.id, alias) } else { None };
             let anchor = anchor.filter(|_| key.is_some());
-            let (path, probe) = key.unzip();
+            let many = key.as_ref().is_some_and(|key| key.2);
+            let (path, probe) = key.map(|(path, probe, _)| (path, probe)).unzip();
             let relation =
                 Relation { kind: kind.clone(), matching: matching.clone(), path, retention, sums: Vec::new() };
             let same = |r: &Relation| {
@@ -158,7 +165,7 @@ pub(crate) fn compile(program: &CoreProgram, registry: &Registry) -> Plan {
                     plan.relations.len() - 1
                 }
             };
-            uses.push(Use { node: node.id, relation: index, probe, anchor });
+            uses.push(Use { node: node.id, relation: index, probe, many, anchor });
         }
         let totals = rule.nodes.iter().filter_map(|n| total(rule, n, &uses, &mut plan.relations, registry));
         plan.totals.push(totals.collect());
@@ -187,7 +194,10 @@ fn total(
     };
     let scanned = uses.iter().find(|u| u.node == *scan)?;
     let lone = |id: NodeId| rule.nodes.iter().filter(|n| n.op.inputs().contains(&id)).count() == 1;
-    let keyed = scanned.probe.is_some() && !matches!(predicate, CoreExpr::Binary { op: BinaryOpIr::And, .. });
+    // One key, so the rows under it are exactly the aggregate's rows.
+    let keyed = scanned.probe.is_some()
+        && !scanned.many
+        && !matches!(predicate, CoreExpr::Binary { op: BinaryOpIr::And, .. });
     if !keys.is_empty() || !keyed || !lone(*input) {
         return None;
     }
@@ -217,8 +227,9 @@ fn width(nanoseconds: &str) -> Option<BigInt> {
     nanoseconds.parse::<BigInt>().ok().filter(|n| *n >= BigInt::from(0))
 }
 
-/// The key of a scan: its row path and the expression it must equal.
-fn key(rule: &Rule, scan: NodeId, alias: &str) -> Option<(Vec<String>, CoreExpr)> {
+/// The key of a scan: its row path, the expression it is tested against,
+/// and whether the test is `IN` (true) or `==`.
+fn key(rule: &Rule, scan: NodeId, alias: &str) -> Option<(Vec<String>, CoreExpr, bool)> {
     let mut readers = rule.nodes.iter().filter(|n| n.op.inputs().contains(&scan));
     let (Some(reader), None) = (readers.next(), readers.next()) else {
         return None;
@@ -230,16 +241,20 @@ fn key(rule: &Rule, scan: NodeId, alias: &str) -> Option<(Vec<String>, CoreExpr)
     while let CoreExpr::Binary { op: BinaryOpIr::And, left, .. } = first {
         first = left;
     }
-    let CoreExpr::Binary { op: BinaryOpIr::Eq, left, right } = first else {
-        return None;
-    };
     let row = |e: &CoreExpr| match e {
         CoreExpr::Path { root: PathRoot::Alias(a), segments } if a == alias => Some(segments.clone()),
         _ => None,
     };
-    match (row(left), row(right)) {
-        (Some(path), None) if closed(right) => Some((path, (**right).clone())),
-        (None, Some(path)) if closed(left) => Some((path, (**left).clone())),
+    match first {
+        CoreExpr::Binary { op: BinaryOpIr::Eq, left, right } => match (row(left), row(right)) {
+            (Some(path), None) if closed(right) => Some((path, (**right).clone(), false)),
+            (None, Some(path)) if closed(left) => Some((path, (**left).clone(), false)),
+            _ => None,
+        },
+        // The row is the item, the closed side the collection.
+        CoreExpr::Binary { op: BinaryOpIr::In, left, right } if closed(right) => {
+            Some((row(left)?, (**right).clone(), true))
+        }
         _ => None,
     }
 }
@@ -290,6 +305,9 @@ pub(crate) fn explain(program: &CoreProgram, registry: &Registry) -> String {
                     })
                     .collect();
                 let found = match (&relation.path, &scan.probe) {
+                    (Some(path), Some(_)) if scan.many => {
+                        format!("looked up by {}, once per item of the list it is tested against", path.join("."))
+                    }
                     (Some(path), Some(_)) => format!("looked up by {}", path.join(".")),
                     _ => "every row is read".to_string(),
                 };
