@@ -145,7 +145,7 @@ fn evaluate_rows(
     }
     let mut outputs = BTreeMap::new();
     for output in &program.outputs {
-        let default = literal(&output.default).unwrap_or(Value::Missing);
+        let default = literal(output.default_for(&input.event.kind)).unwrap_or(Value::Missing);
         let emitted: Vec<Value> = program
             .rules
             .iter()

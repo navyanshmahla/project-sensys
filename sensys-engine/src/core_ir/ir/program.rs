@@ -52,6 +52,61 @@ pub(crate) struct OutputDecl {
     pub kind: String,
     /// The value when no rule emits.
     pub default: LiteralIr,
+    /// The value when no rule emits, for decided events of these kinds;
+    /// other kinds take `default`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub defaults: BTreeMap<String, LiteralIr>,
+}
+
+impl OutputDecl {
+    /// The value when no rule emits for a decided event of `kind`.
+    pub(crate) fn default_for(&self, kind: &str) -> &LiteralIr {
+        self.defaults.get(kind).unwrap_or(&self.default)
+    }
+}
+
+impl EventKindDecl {
+    /// The fields of this kind's events. With `variant`, those of that
+    /// variant (`None` when there is no such variant). Without, the common
+    /// fields plus every field that all variants declare: its own type when
+    /// they agree on it, else `any`.
+    pub(crate) fn row_fields(&self, variant: Option<&str>) -> Option<Vec<FieldSchemaIr>> {
+        let mut fields = self.fields.clone();
+        match variant {
+            Some(key) => {
+                fields.extend(self.variants.iter().find(|v| v.key == key)?.fields.iter().cloned())
+            }
+            None => {
+                let Some((first, rest)) = self.variants.split_first() else {
+                    return Some(fields);
+                };
+                for field in &first.fields {
+                    let others: Option<Vec<&FieldSchemaIr>> = rest
+                        .iter()
+                        .map(|v| v.fields.iter().find(|f| f.name == field.name))
+                        .collect();
+                    let Some(others) = others else { continue };
+                    let same = others.iter().all(|f| f.ty == field.ty);
+                    fields.push(FieldSchemaIr {
+                        name: field.name.clone(),
+                        ty: if same { field.ty.clone() } else { TypeIr::Any },
+                        optional: field.optional || others.iter().any(|f| f.optional),
+                        default: None,
+                    });
+                }
+            }
+        }
+        Some(fields)
+    }
+
+    /// The variant `matching` narrows events of this kind to, if it does.
+    pub(crate) fn matched<'a>(&self, matching: &'a [FieldMatch]) -> Option<&'a str> {
+        let key = self.key.as_ref()?;
+        matching.iter().find_map(|m| match &m.value {
+            LiteralIr::String(s) if m.path.len() == 1 && &m.path[0] == key => Some(s.as_str()),
+            _ => None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

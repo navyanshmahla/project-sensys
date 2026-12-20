@@ -164,6 +164,7 @@ fn program(bindings: Vec<Bound>, requirements: Vec<CoreExpr>) -> CoreProgram {
             name: "decision".into(),
             kind: "decision".into(),
             default: literal(DecisionIr::Warn),
+            defaults: Default::default(),
         }],
         rules: vec![Rule {
             id: "p".into(),

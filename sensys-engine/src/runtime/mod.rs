@@ -3,8 +3,10 @@
 //!
 //! A session is one run's event log (the events' `run_id`). Events are
 //! admitted in order (`core_ir::eval::admit`): `append` stores a completed
-//! or failed call, or refuses it; `decide` answers a proposal without
-//! storing it. Decisions are exactly `core_ir::eval::decide` on the
+//! or failed call or a message, or refuses it; `decide` answers for an
+//! event without storing it. What is decided is a proposed call (may it
+//! run), a completed call (may its result enter the context) or a message
+//! (may it be delivered); the caller appends the last two afterwards. Decisions are exactly `core_ir::eval::decide` on the
 //! session's log; `reference` is that definition, and every other backend
 //! must agree with it.
 //!
@@ -127,7 +129,7 @@ impl Runtime {
         &self.warnings
     }
 
-    /// Decides a proposed event: `{outputs, rules, malformed, explanation}`.
+    /// Decides an event: `{outputs, rules, malformed, explanation}`.
     /// An event that cannot follow the session's log is decided as malformed.
     /// Only a broken envelope is an error.
     pub fn decide(&mut self, session: &str, event: &str) -> ApiResult {
@@ -135,7 +137,7 @@ impl Runtime {
         Ok(self.decide_json(session, &event)?.to_string())
     }
 
-    /// Appends a completed or failed event to the session's log. A refused
+    /// Appends a completed or failed call, or a message, to the session's log. A refused
     /// event is an error listing the reasons, and changes nothing.
     pub fn append(&mut self, session: &str, event: &str) -> Result<(), String> {
         let event = parse(event)?;

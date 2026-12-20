@@ -15,7 +15,10 @@
 //! true}`. Field names never start with `$`.
 //!
 //! Tool events are `{tool, status, step, timestamp, tool_call_id, args,
-//! result?, error?, agent_id?, run_id?}`. An event whose envelope is wrong
+//! result?, error?, agent_id?, run_id?}`. Messages are `{kind: "message",
+//! id, step, timestamp, from, to?, text, agent_id?, run_id?}`. Either may
+//! carry the extra fields the program declares for its kind (`withheld`,
+//! …); an absent one takes its default. An event whose envelope is wrong
 //! (not an object, no step, …) is an error. One that breaks the program's
 //! schema (an unknown tool, a wrongly typed argument) is malformed: see
 //! `eval::admit`.
@@ -24,7 +27,8 @@ use super::eval::admit::Malformed;
 use super::eval::{CoreEvaluation, CoreEvent, CoreInput};
 use super::explain::{explain, Explanation};
 use super::ir::*;
-use super::tools::{tool_event, ToolStatus};
+use super::messages::{self, message_event, MESSAGE};
+use super::tools::{self, tool_event, ToolStatus};
 use crate::core_ir::value::{literal, Exact};
 use crate::core_ir::value::{Fault, Outcome, Value};
 use num_bigint::BigInt;
@@ -101,7 +105,8 @@ pub(crate) fn decode_environment(
     decode_fields(&program.environment, json.unwrap_or(&empty), "environment", true)
 }
 
-/// One tool event. `decided` events are proposals, and may omit `status`.
+/// One event: a tool event, or with `kind: "message"` a message. A
+/// `decided` tool event without a `status` is a proposal.
 pub(crate) fn decode_event(
     program: &CoreProgram,
     json: &Json,
@@ -109,22 +114,6 @@ pub(crate) fn decode_event(
 ) -> Result<CoreEvent, EventError> {
     let at = if decided { "event" } else { "history event" };
     let e = object(json, at)?;
-    known(
-        e,
-        &[
-            "tool",
-            "status",
-            "step",
-            "timestamp",
-            "tool_call_id",
-            "args",
-            "result",
-            "error",
-            "agent_id",
-            "run_id",
-        ],
-        at,
-    )?;
     let string = |key: &str| -> Result<String, String> {
         match e.get(key) {
             Some(Json::String(s)) => Ok(s.clone()),
@@ -132,16 +121,38 @@ pub(crate) fn decode_event(
             None => Err(format!("{at}: missing `{key}`")),
         }
     };
-    let tool = string("tool")?;
-    let status = match (e.get("status"), decided) {
-        (None, true) => ToolStatus::Proposed,
-        (Some(s), _) => serde_json::from_value::<ToolStatus>(s.clone())
-            .map_err(|_| format!("{at}: `status` is proposed, completed or failed"))?,
-        (None, false) => return Err(format!("{at}: missing `status`").into()),
+    let message = match e.get("kind") {
+        None => false,
+        Some(Json::String(kind)) if kind == MESSAGE => true,
+        Some(_) => return Err(format!("{at}: `kind` is `{MESSAGE}`, or absent for a tool event").into()),
     };
-    if decided && status != ToolStatus::Proposed {
-        return Err(EventError::Envelope("event: the decided event is a proposal".into()));
-    }
+    // What the event is, before its fields are read.
+    let (kind_name, status, id_key) = if message {
+        (MESSAGE, None, "id")
+    } else {
+        let status = match (e.get("status"), decided) {
+            (None, true) => ToolStatus::Proposed,
+            (Some(s), _) => serde_json::from_value::<ToolStatus>(s.clone())
+                .map_err(|_| format!("{at}: `status` is proposed, completed or failed"))?,
+            (None, false) => return Err(format!("{at}: missing `status`").into()),
+        };
+        (status.kind(), Some(status), "tool_call_id")
+    };
+    let kind = program.event_kinds.iter().find(|k| k.name == kind_name);
+    let standard: &[&str] = if message { &messages::STANDARD } else { &tools::STANDARD };
+    // Fields the program declares beyond the pack's own.
+    let extra: Vec<&FieldSchemaIr> = kind
+        .map(|k| k.fields.iter().filter(|f| !standard.contains(&f.name.as_str())).collect())
+        .unwrap_or_default();
+    let mut allowed: Vec<&str> = if message {
+        vec!["kind", "id", "step", "timestamp", "from", "to", "text", "agent_id", "run_id"]
+    } else {
+        vec!["tool", "status", "step", "timestamp", "tool_call_id", "args", "result", "error", "agent_id", "run_id"]
+    };
+    allowed.extend(extra.iter().map(|f| f.name.as_str()));
+    known(e, &allowed, at)?;
+
+    let tool = if message { None } else { Some(string("tool")?) };
     let step = e
         .get("step")
         .and_then(Json::as_u64)
@@ -151,33 +162,50 @@ pub(crate) fn decode_event(
             .ok_or_else(|| format!("{at}: missing `timestamp`"))?,
     )
     .ok_or_else(|| format!("{at}: `timestamp` must be integer nanoseconds"))?;
-    let tool_call_id = string("tool_call_id")?;
+    let id = string(id_key)?;
 
-    let kind = program
-        .event_kinds
-        .iter()
-        .find(|k| k.name == status.kind())
-        .ok_or_else(|| malformed(Malformed::UnknownKind { kind: status.kind().into() }))?;
-    let variant = kind.variants.iter().find(|v| v.key == tool).ok_or_else(|| {
-        malformed(Malformed::UnknownVariant { field: "tool".into(), value: tool.clone() })
-    })?;
+    let kind =
+        kind.ok_or_else(|| malformed(Malformed::UnknownKind { kind: kind_name.into() }))?;
     let mut payload = BTreeMap::new();
     let mut reasons = Vec::new();
-    for field in &variant.fields {
-        match e.get(&field.name) {
-            Some(v) => match decode(&field.ty, v, &format!("{tool}.{}", field.name)) {
+    let mut fields: Vec<(&FieldSchemaIr, String)> = Vec::new();
+    match (&tool, status) {
+        (Some(tool), Some(status)) => {
+            let variant = kind.variants.iter().find(|v| &v.key == tool).ok_or_else(|| {
+                malformed(Malformed::UnknownVariant { field: "tool".into(), value: tool.clone() })
+            })?;
+            fields.extend(variant.fields.iter().map(|f| (f, format!("{tool}.{}", f.name))));
+            for key in ["args", "result", "error"] {
+                if e.contains_key(key) && !variant.fields.iter().any(|f| f.name == key) {
+                    reasons.push(Malformed::schema(format!("a {} event has no `{key}`", status.name())));
+                }
+            }
+        }
+        _ => {
+            payload.insert("from".into(), Value::String(string("from")?));
+            payload.insert("text".into(), Value::String(string("text")?));
+            if e.contains_key("to") {
+                payload.insert("to".into(), Value::String(string("to")?));
+            }
+        }
+    }
+    fields.extend(extra.iter().map(|f| (*f, f.name.clone())));
+    for (field, at) in fields {
+        match (e.get(&field.name), &field.default) {
+            (Some(v), _) => match decode(&field.ty, v, &at) {
                 Ok(value) => {
                     payload.insert(field.name.clone(), value);
                 }
                 Err(message) => reasons.push(Malformed::schema(message)),
             },
-            None if field.optional => {}
-            None => reasons.push(Malformed::schema(format!("missing `{}`", field.name))),
-        }
-    }
-    for key in ["args", "result", "error"] {
-        if e.contains_key(key) && !variant.fields.iter().any(|f| f.name == key) {
-            reasons.push(Malformed::schema(format!("a {} event has no `{key}`", status.name())));
+            (None, Some(default)) => match constant(default) {
+                Some(value) => {
+                    payload.insert(field.name.clone(), value);
+                }
+                None => reasons.push(Malformed::schema(format!("`{at}`: unsupported default"))),
+            },
+            (None, None) if field.optional || matches!(field.ty, TypeIr::Optional { .. }) => {}
+            (None, None) => reasons.push(Malformed::schema(format!("missing `{}`", field.name))),
         }
     }
     if !reasons.is_empty() {
@@ -190,14 +218,10 @@ pub(crate) fn decode_event(
         }
     }
     payload.insert("metadata".into(), Value::Record(metadata));
-    Ok(tool_event(
-        &tool,
-        status,
-        step,
-        &timestamp,
-        &tool_call_id,
-        &payload,
-    ))
+    Ok(match (tool, status) {
+        (Some(tool), Some(status)) => tool_event(&tool, status, step, &timestamp, &id, &payload),
+        _ => message_event(&id, step, &timestamp, &payload),
+    })
 }
 
 fn malformed(reason: Malformed) -> EventError {

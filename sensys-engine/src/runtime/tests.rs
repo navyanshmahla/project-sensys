@@ -258,3 +258,210 @@ fn batch_reports_count_outcomes() {
     let error = runtime.replay("bad.jsonl", "{\"tool\": 1}\n".as_bytes(), &mut report).unwrap_err();
     assert!(error.starts_with("bad.jsonl:1: "), "{error}");
 }
+
+const CONTENT: &str = "SENSYS 1
+TOOL read { ARGS { path: string } RESULT { text: string } }
+TOOL send { ARGS { body: string } RESULT {} }
+POLICY no_empty { WHEN send.PROPOSED REQUIRE event.args.body != \"\" ON PASS ALLOW ON FAIL BLOCK }";
+
+/// `CONTENT`, plus what `.sensys` cannot say: messages, `withheld`, a rule
+/// on returned results, one on agent messages and one on any proposed call,
+/// with results and messages allowed when no rule applies.
+fn content_program() -> String {
+    use crate::core_ir::messages::message_kind;
+    use crate::core_ir::tools::withheld_field;
+    let mut artifact: Json = serde_json::from_str(&program(CONTENT)).unwrap();
+    let p = &mut artifact["program"];
+    let completed = p["event_kinds"].as_array_mut().unwrap().iter_mut()
+        .find(|k| k["name"] == "tool_completed").unwrap();
+    completed["fields"].as_array_mut().unwrap().push(serde_json::to_value(withheld_field()).unwrap());
+    p["event_kinds"].as_array_mut().unwrap().push(serde_json::to_value(message_kind(vec![])).unwrap());
+    p["outputs"][0]["defaults"] = json!({
+        "tool_completed": {"type": "string", "value": "allow"},
+        "message": {"type": "string", "value": "allow"},
+    });
+    p["requires"].as_array_mut().unwrap().extend([
+        json!({"kind": "function", "name": "matches", "version": 1}),
+        json!({"kind": "function", "name": "text", "version": 1}),
+    ]);
+    let path = |segments: &[&str]| json!({"kind": "path", "root": {"root": "event"}, "segments": segments});
+    let string = |s: &str| json!({"kind": "literal", "value": {"type": "string", "value": s}});
+    let no_key = |text: Json| json!({"kind": "unary", "op": "not", "expr":
+        {"kind": "call", "function": "matches", "args": [text, string("sk-[a-z0-9]{6,}")]}});
+    let rule = |id: &str, trigger: Json, check: Json| {
+        let mut rule = p["rules"][0].clone();
+        rule["id"] = json!(id);
+        rule["trigger"] = trigger;
+        rule["check"] = json!([check]);
+        rule.as_object_mut().unwrap().remove("origins");
+        rule
+    };
+    let read = json!([{"path": ["tool"], "value": {"type": "string", "value": "read"}}]);
+    let rules = vec![
+        rule(
+            "no_key_results",
+            json!({"kind": "tool_completed", "matching": read, "filters": []}),
+            no_key(path(&["result", "text"])),
+        ),
+        rule(
+            "no_key_said",
+            json!({"kind": "message", "filters": [
+                {"kind": "binary", "op": "eq", "left": path(&["from"]), "right": string("agent")}]}),
+            no_key(path(&["text"])),
+        ),
+        // Reads `args` without naming a tool.
+        rule(
+            "no_key_sent",
+            json!({"kind": "tool_proposed", "filters": []}),
+            no_key(json!({"kind": "call", "function": "text", "args": [path(&["args"])]})),
+        ),
+    ];
+    p["rules"].as_array_mut().unwrap().extend(rules);
+    artifact.to_string()
+}
+
+fn outcomes(decision: &str) -> (String, Vec<(String, String)>) {
+    let d: Json = serde_json::from_str(decision).unwrap();
+    let rules = d["rules"].as_array().unwrap().iter()
+        .filter(|r| r["outcome"] != "not_applicable")
+        .map(|r| (r["id"].as_str().unwrap().to_string(), r["outcome"].as_str().unwrap().to_string()))
+        .collect();
+    (d["outputs"]["decision"].as_str().unwrap().to_string(), rules)
+}
+
+fn rules(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+#[test]
+fn results_and_messages_are_decided_by_the_rules_for_their_kind() {
+    for backend in backend_names() {
+        let mut runtime = Runtime::open_backend(&content_program(), "{}", backend).unwrap();
+        let read = |step: u64, text: &str| json!({"tool": "read", "status": "completed", "step": step,
+            "timestamp": step, "tool_call_id": format!("c{step}"), "args": {"path": "f"}, "result": {"text": text}});
+        let said = |step: u64, from: &str, text: &str| json!({"kind": "message", "id": format!("m{step}"),
+            "step": step, "timestamp": step, "from": from, "text": text});
+        let decide = |runtime: &mut Runtime, event: &Json| outcomes(&runtime.decide("s", &event.to_string()).unwrap());
+
+        // A returned result: only the result rule runs.
+        assert_eq!(decide(&mut runtime, &read(1, "notes")), ("allow".into(), rules(&[("no_key_results", "pass")])));
+        assert_eq!(
+            decide(&mut runtime, &read(1, "key sk-abc123xyz")),
+            ("block".into(), rules(&[("no_key_results", "fail")]))
+        );
+        // No rule is on `send` results: the result default, not the tool default.
+        let sent = json!({"tool": "send", "status": "completed", "step": 1, "timestamp": 1,
+            "tool_call_id": "c1", "args": {"body": "hi"}, "result": {}});
+        assert_eq!(decide(&mut runtime, &sent), ("allow".into(), vec![]));
+        // A proposal of a tool with no rule of its own still meets the rule on every proposal.
+        let propose = |tool: &str, args: Json| json!({"tool": tool, "step": 1, "timestamp": 1, "tool_call_id": "p1", "args": args});
+        assert_eq!(
+            decide(&mut runtime, &propose("read", json!({"path": "sk-abc123xyz"}))),
+            ("block".into(), rules(&[("no_key_sent", "fail")]))
+        );
+        assert_eq!(
+            decide(&mut runtime, &propose("send", json!({"body": "hi"}))),
+            ("allow".into(), rules(&[("no_empty", "pass"), ("no_key_sent", "pass")]))
+        );
+
+        // Deciding stored nothing; the caller appends. A blocked result is appended as withheld.
+        runtime.append("s", &read(1, "notes").to_string()).unwrap();
+        let mut withheld = read(2, "key sk-abc123xyz");
+        withheld["withheld"] = json!(true);
+        runtime.append("s", &withheld.to_string()).unwrap();
+
+        // Messages: a user's is not the agent's, so no rule applies.
+        assert_eq!(decide(&mut runtime, &said(3, "user", "my key is sk-abc123xyz")), ("allow".into(), vec![]));
+        runtime.append("s", &said(3, "user", "my key is sk-abc123xyz").to_string()).unwrap();
+        assert_eq!(
+            decide(&mut runtime, &said(4, "agent", "it is sk-abc123xyz")),
+            ("block".into(), rules(&[("no_key_said", "fail")]))
+        );
+        assert_eq!(decide(&mut runtime, &said(4, "agent", "done")), ("allow".into(), rules(&[("no_key_said", "pass")])));
+        runtime.append("s", &said(4, "agent", "done").to_string()).unwrap();
+
+        // Messages share the session's steps and ids with tool events.
+        let late: Json = serde_json::from_str(&runtime.decide("s", &said(4, "agent", "x").to_string()).unwrap()).unwrap();
+        assert_eq!(late["malformed"][0]["reason"], "step_not_increasing");
+        let mut reused = said(5, "agent", "x");
+        reused["id"] = json!("c1");
+        let reused: Json = serde_json::from_str(&runtime.decide("s", &reused.to_string()).unwrap()).unwrap();
+        assert_eq!(reused["malformed"][0]["reason"], "duplicate_id");
+    }
+}
+
+#[test]
+fn message_and_extra_fields_are_checked() {
+    let mut runtime = Runtime::open(&content_program(), "{}").unwrap();
+    let message = json!({"kind": "message", "id": "m1", "step": 1, "timestamp": 1, "from": "user", "text": "hi"});
+    let broken = |change: &dyn Fn(&mut Json)| {
+        let mut event = message.clone();
+        change(&mut event);
+        event.to_string()
+    };
+    // The envelope: a caller bug, never a decision.
+    for (event, expected) in [
+        (broken(&|e| e["kind"] = json!("note")), "`kind` is `message`"),
+        (broken(&|e| { e.as_object_mut().unwrap().remove("from"); }), "missing `from`"),
+        (broken(&|e| e["text"] = json!(3)), "`text` must be a string"),
+        (broken(&|e| e["args"] = json!({})), "no field `args`"),
+    ] {
+        let error = runtime.decide("s", &event).unwrap_err();
+        assert!(error.contains(expected), "{expected} not in {error}");
+    }
+    // `withheld` belongs to completed calls only, and is a boolean.
+    let read = json!({"tool": "read", "status": "completed", "step": 1, "timestamp": 1,
+        "tool_call_id": "c1", "args": {"path": "f"}, "result": {"text": "t"}, "withheld": "yes"});
+    let error = runtime.append("s", &read.to_string()).unwrap_err();
+    assert!(error.contains("withheld"), "{error}");
+    let proposal = json!({"tool": "read", "step": 1, "timestamp": 1, "tool_call_id": "c1",
+        "args": {"path": "f"}, "withheld": true});
+    assert!(runtime.decide("s", &proposal.to_string()).unwrap_err().contains("no field `withheld`"));
+    // A program without messages has no such events.
+    let mut plain = Runtime::open(&program(SOURCE), "{}").unwrap();
+    let decided: Json = serde_json::from_str(&plain.decide("s", &message.to_string()).unwrap()).unwrap();
+    assert_eq!(decided["malformed"][0]["reason"], "unknown_kind");
+}
+
+#[test]
+fn batch_mode_decides_results_and_messages_that_have_rules() {
+    let trace = [
+        json!({"tool": "read", "status": "completed", "step": 1, "timestamp": 1, "tool_call_id": "c1",
+            "args": {"path": "f"}, "result": {"text": "sk-abc123xyz"}, "withheld": true}),
+        json!({"tool": "send", "status": "completed", "step": 2, "timestamp": 2, "tool_call_id": "c2",
+            "args": {"body": "hi"}, "result": {}}),
+        json!({"kind": "message", "id": "m3", "step": 3, "timestamp": 3, "from": "agent", "text": "done"}),
+        json!({"tool": "send", "step": 4, "timestamp": 4, "tool_call_id": "c4", "args": {"body": "hi"}}),
+    ];
+    let text: String = trace.iter().map(|e| format!("{e}\n")).collect();
+    let mut runtime = Runtime::open(&content_program(), "{}").unwrap();
+    let mut report = TraceReport::new(5);
+    runtime.replay("t", text.as_bytes(), &mut report).unwrap();
+    assert_eq!((report.events, report.decided, report.appended), (4, 4, 3));
+    let counts: Vec<(&str, usize)> = report.outputs["decision"].iter().map(|(v, n)| (v.as_str(), *n)).collect();
+    assert_eq!(counts, [("allow", 3), ("block", 1)]);
+    let by_id = |id: &str| report.rules.iter().find(|r| r.id == id).unwrap();
+    assert_eq!((by_id("no_key_results").fail, by_id("no_key_results").not_applicable), (1, 3));
+    assert_eq!(by_id("no_key_said").pass, 1);
+
+    // A program with no such rules replays as before: only proposals are decided.
+    let mut plain = Runtime::open(&program(SOURCE), "{}").unwrap();
+    let mut report = TraceReport::new(5);
+    let text: String = stream().iter().map(|e| format!("{e}\n")).collect();
+    plain.replay("t", text.as_bytes(), &mut report).unwrap();
+    let proposals = stream().iter().filter(|e| e["status"] == "proposed").count();
+    assert_eq!(report.decided + report.malformed, proposals);
+}
+
+#[test]
+fn a_default_names_a_declared_kind_and_a_valid_value() {
+    let broken = |change: &dyn Fn(&mut Json)| {
+        let mut artifact: Json = serde_json::from_str(&content_program()).unwrap();
+        change(&mut artifact["program"]["outputs"][0]["defaults"]);
+        Runtime::open(&artifact.to_string(), "{}").unwrap_err()
+    };
+    let error = broken(&|d| d["note"] = json!({"type": "string", "value": "allow"}));
+    assert!(error.contains("default for unknown event kind `note`"), "{error}");
+    let error = broken(&|d| d["message"] = json!({"type": "string", "value": "maybe"}));
+    assert!(error.contains("a decision is one of"), "{error}");
+}

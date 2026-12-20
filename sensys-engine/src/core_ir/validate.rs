@@ -110,24 +110,7 @@ pub(crate) fn event_fields(
     matching: &[FieldMatch],
 ) -> Option<Vec<FieldSchemaIr>> {
     let decl = program.event_kinds.iter().find(|k| k.name == kind)?;
-    let mut fields = decl.fields.clone();
-    if let Some(key) = &decl.key {
-        let variant = matching.iter().find_map(|m| match &m.value {
-            LiteralIr::String(s) if m.path.len() == 1 && &m.path[0] == key => Some(s),
-            _ => None,
-        });
-        if let Some(variant) = variant {
-            fields.extend(
-                decl.variants
-                    .iter()
-                    .find(|v| &v.key == variant)?
-                    .fields
-                    .iter()
-                    .cloned(),
-            );
-        }
-    }
-    Some(fields)
+    decl.row_fields(decl.matched(matching))
 }
 
 /// What an alias is bound to.
@@ -218,6 +201,15 @@ impl<'a> Validator<'a> {
                 self.error(format!("output `{}` declared twice", output.name));
             }
             self.output_value(&output.name, &output.default, "default");
+            for (kind, value) in &output.defaults {
+                if !self.kinds.contains_key(kind.as_str()) {
+                    self.error(format!(
+                        "output `{}` has a default for unknown event kind `{kind}`",
+                        output.name
+                    ));
+                }
+                self.output_value(&output.name, value, "default");
+            }
         }
         for (name, value) in &p.runtime.malformed {
             self.output_value(name, value, "malformed value");
@@ -350,19 +342,12 @@ impl<'a> Validator<'a> {
             self.error(format!("{what} uses unknown event kind `{kind}`"));
             return TypeIr::Any;
         };
-        let mut fields = decl.fields.clone();
-        let variant = decl.key.as_ref().and_then(|key| {
-            matching.iter().find_map(|m| match &m.value {
-                LiteralIr::String(s) if m.path.len() == 1 && &m.path[0] == key => Some(s),
-                _ => None,
-            })
+        let variant = decl.matched(matching);
+        let fields = decl.row_fields(variant).unwrap_or_else(|| {
+            let variant = variant.unwrap_or_default();
+            self.error(format!("event kind `{kind}` has no variant `{variant}`"));
+            decl.fields.clone()
         });
-        if let Some(variant) = variant {
-            match decl.variants.iter().find(|v| &v.key == variant) {
-                Some(v) => fields.extend(v.fields.iter().cloned()),
-                None => self.error(format!("event kind `{kind}` has no variant `{variant}`")),
-            }
-        }
         let ty = TypeIr::Object { fields };
         for m in matching {
             self.path(&ty, &m.path, format!("{what} match on `{kind}`"));

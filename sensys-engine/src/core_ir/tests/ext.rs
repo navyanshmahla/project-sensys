@@ -213,6 +213,7 @@ pub(super) fn program(registry: &Registry) -> CoreProgram {
             name: "score".into(),
             kind: "reward".into(),
             default: num(0),
+            defaults: Default::default(),
         }],
         rules: vec![rule],
         runtime: RuntimeSettings::default(),

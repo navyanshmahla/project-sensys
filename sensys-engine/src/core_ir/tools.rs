@@ -53,7 +53,7 @@ impl ToolStatus {
     }
 }
 
-fn field(name: &str, ty: TypeIr, optional: bool) -> FieldSchemaIr {
+pub(crate) fn field(name: &str, ty: TypeIr, optional: bool) -> FieldSchemaIr {
     FieldSchemaIr {
         name: name.into(),
         ty,
@@ -68,34 +68,61 @@ fn object(fields: &[FieldSchemaIr]) -> TypeIr {
     }
 }
 
+/// `metadata`: who and when, shared by every event pack.
+pub(crate) fn metadata_field() -> FieldSchemaIr {
+    field(
+        "metadata",
+        object(&[
+            // From the runtime's payload, so possibly absent.
+            field("agent_id", TypeIr::String, true),
+            field("run_id", TypeIr::String, true),
+            field("timestamp", TypeIr::Timestamp, false),
+        ]),
+        false,
+    )
+}
+
+/// The fields every tool event has; a program may declare more.
+pub(crate) const STANDARD: [&str; 5] = ["tool", "status", "tool_call_id", "step", "metadata"];
+
+/// `withheld`: a completed call whose result was kept out of the model's
+/// context. False unless the event says otherwise.
+pub(crate) fn withheld_field() -> FieldSchemaIr {
+    FieldSchemaIr {
+        name: "withheld".into(),
+        ty: TypeIr::Boolean,
+        optional: false,
+        default: Some(super::ir::CoreExpr::Literal { value: LiteralIr::Boolean(false) }),
+    }
+}
+
 /// The three tool kinds, with one variant per tool.
 pub(crate) fn tool_event_kinds(tools: &[ToolSchemaIr]) -> Vec<EventKindDecl> {
-    let common = vec![
+    tool_event_kinds_with(tools, &|_| Vec::new())
+}
+
+/// `tool_event_kinds`, with the extra common fields `extra` gives each kind.
+pub(crate) fn tool_event_kinds_with(
+    tools: &[ToolSchemaIr],
+    extra: &dyn Fn(ToolStatus) -> Vec<FieldSchemaIr>,
+) -> Vec<EventKindDecl> {
+    let common = [
         field("tool", TypeIr::String, false),
         field("status", TypeIr::String, false),
         field("tool_call_id", TypeIr::String, false),
         field("step", TypeIr::Number, false),
-        field(
-            "metadata",
-            object(&[
-                // From the runtime's payload, so possibly absent.
-                field("agent_id", TypeIr::String, true),
-                field("run_id", TypeIr::String, true),
-                field("timestamp", TypeIr::Timestamp, false),
-            ]),
-            false,
-        ),
+        metadata_field(),
     ];
     let kind =
-        |status: ToolStatus, extra: &dyn Fn(&ToolSchemaIr) -> Vec<FieldSchemaIr>| EventKindDecl {
+        |status: ToolStatus, extra_variant: &dyn Fn(&ToolSchemaIr) -> Vec<FieldSchemaIr>| EventKindDecl {
             name: status.kind().into(),
-            fields: common.clone(),
+            fields: common.iter().cloned().chain(extra(status)).collect(),
             key: Some("tool".into()),
             variants: tools
                 .iter()
                 .map(|t| EventVariant {
                     key: t.name.clone(),
-                    fields: extra(t),
+                    fields: extra_variant(t),
                     origin: None,
                 })
                 .collect(),

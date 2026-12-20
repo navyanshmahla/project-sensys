@@ -3,11 +3,13 @@
 //! A trace is JSON Lines: one tool event per line (`core_ir::io`), in the
 //! order it was recorded. An event's `run_id` names its session; events
 //! without one share the session `""`. Sessions may interleave. A proposed
-//! event (or one without `status`) is decided; a completed or failed event
-//! is appended to its session's history. Blank lines are skipped.
+//! event (or one without `status`) is decided. Any other event is appended
+//! to its session's history, and decided first when the program has a rule
+//! for its kind (a returned result, a message). Blank lines are skipped.
 
 use super::{reason_json, Runtime};
 use crate::core_ir::io::EventError;
+use crate::core_ir::tools::ToolStatus;
 use serde::Serialize;
 use serde_json::{json, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,16 +183,24 @@ impl Runtime {
                 line: index + 1,
                 session: session.clone(),
                 step: event["step"].as_u64(),
-                tool_call_id: event["tool_call_id"].as_str().map(String::from),
+                tool_call_id: event["tool_call_id"].as_str().or(event["id"].as_str()).map(String::from),
             };
             report.events += 1;
             if report.seen.insert(session.clone()) {
                 report.sessions += 1;
             }
-            if matches!(event["status"].as_str(), None | Some("proposed")) {
+            let kind = match (event["kind"].as_str(), event["status"].as_str()) {
+                (Some(kind), _) => kind,
+                (None, None | Some("proposed")) => ToolStatus::Proposed.kind(),
+                (None, Some("completed")) => ToolStatus::Completed.kind(),
+                (None, Some(_)) => ToolStatus::Failed.kind(),
+            };
+            let proposal = kind == ToolStatus::Proposed.kind();
+            if proposal || self.cx.program.rules.iter().any(|r| r.trigger.kind == kind) {
                 let decision = self.decide_json(&session, &event).map_err(|e| at(first_message(&e)))?;
-                record(report, location, &decision);
-            } else {
+                record(report, location.clone(), &decision);
+            }
+            if !proposal {
                 match self.append_json(&session, &event) {
                     Ok(()) => report.appended += 1,
                     Err(EventError::Envelope(text)) => return Err(at(text)),

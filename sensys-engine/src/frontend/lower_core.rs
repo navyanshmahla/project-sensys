@@ -144,6 +144,7 @@ pub(crate) fn lower_draft(
             name: DECISION.into(),
             kind: DECISION.into(),
             default: literal(runtime.unmatched_tool),
+            defaults: Default::default(),
         }],
         rules,
         runtime: RuntimeSettings {

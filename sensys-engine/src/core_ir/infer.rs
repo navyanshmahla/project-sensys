@@ -94,19 +94,11 @@ fn event_row(kinds: &[EventKindDecl], kind: &str, matching: &[FieldMatch]) -> Ty
     let Some(decl) = kinds.iter().find(|k| k.name == kind) else {
         return TypeIr::Any;
     };
-    let mut fields: Vec<&FieldSchemaIr> = decl.fields.iter().collect();
-    let variant = decl.key.as_ref().and_then(|key| {
-        matching.iter().find_map(|m| match &m.value {
-            LiteralIr::String(s) if m.path.len() == 1 && &m.path[0] == key => {
-                decl.variants.iter().find(|v| &v.key == s)
-            }
-            _ => None,
-        })
-    });
-    if let Some(v) = variant {
-        fields.extend(&v.fields);
-    }
-    object(fields.into_iter().map(|f| (f.name.clone(), field_type(f))))
+    // An unknown variant is the validator's error; type it by the common fields.
+    let fields = decl
+        .row_fields(decl.matched(matching))
+        .unwrap_or_else(|| decl.fields.clone());
+    object(fields.iter().map(|f| (f.name.clone(), field_type(f))))
 }
 
 #[derive(Default)]
