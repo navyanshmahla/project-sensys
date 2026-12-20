@@ -206,6 +206,7 @@ fn equivalent(program: &CompiledPolicyProgramIr, input: &Input) -> Evaluation {
     let ir = evaluate_ir(program, input);
     let plan = build_logical_plan(program).unwrap();
     assert_eq!(ir, evaluate_plan(&plan, input));
+    crate::core_ir::tests::parity::assert_parity(program, input);
     ir
 }
 fn selected(query: QueryIr, input: &Input) -> EvalResult<Value> {
@@ -217,6 +218,7 @@ fn selected(query: QueryIr, input: &Input) -> EvalResult<Value> {
         evaluate_plan_binding(&plan.bundle.policies[0], input, "x")
     );
     equivalent(&p, input);
+    crate::core_ir::tests::parity::assert_let_parity(&p, 0, input, "x");
     ir.value
 }
 fn division_by_zero() -> ExprIr {

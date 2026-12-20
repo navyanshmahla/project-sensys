@@ -113,6 +113,7 @@ fn input(history: &[Event], customer: &str, jump: u64) -> Input {
 pub(super) fn check(exec: &mut Executor, ir: &CompiledPolicyProgramIr, inp: &Input) {
     exec.set_context(inp);
     let expected = evaluate_ir(ir, inp);
+    crate::core_ir::tests::parity::assert_parity(ir, inp);
     assert_eq!(
         exec.outcomes(),
         expected

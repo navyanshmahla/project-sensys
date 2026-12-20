@@ -16,13 +16,13 @@ use crate::{compile_sensys_source, LoweringContext};
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
-pub(super) const SCHEMA: &str = "SENSYS 1
+pub(crate) const SCHEMA: &str = "SENSYS 1
 TOOL risk_signal { ARGS { customer: string amount: number divisor: number note: number? } RESULT { ok: boolean } }
 TOOL send_payment { ARGS { customer: string amount: number divisor: number } RESULT { ok: boolean } }
 ENV { limit: number } AGENTS { worker supervisor }";
 
 /// Policies measured by the scaling tests and benchmarks.
-pub(super) const FIXTURES: [(&str, &str); 4] = [
+pub(crate) const FIXTURES: [(&str, &str); 4] = [
     ("customer_sum", include_str!("fixtures/customer_sum.sensys")),
     (
         "weighted_exposure",
@@ -39,7 +39,7 @@ pub(super) const FIXTURES: [(&str, &str); 4] = [
 ];
 
 /// Insert `RUNTIME { MAX_LATENESS: <duration> }` into a fixture or generated policy.
-pub(super) fn with_lateness(text: &str, lateness: &str) -> String {
+pub(crate) fn with_lateness(text: &str, lateness: &str) -> String {
     let marker = "AGENTS { worker supervisor }";
     assert!(text.contains(marker));
     text.replacen(
@@ -51,7 +51,7 @@ pub(super) fn with_lateness(text: &str, lateness: &str) -> String {
 
 /// Bodies for the growing-key-space (churn) stream: every event opens a new
 /// group or bucket, so expiry of inactive keys is what keeps work bounded.
-pub(super) const CHURN_BODIES: [(&str, &str); 3] = [
+pub(crate) const CHURN_BODIES: [(&str, &str); 3] = [
     (
         "churn_partitioned_window",
         "LET g = SELECT ALL { a: r.args.amount n: COUNT() } FROM risk_signal.COMPLETED AS r WHERE r.args.customer == event.args.customer WITHIN 3 STEPS GROUP BY r.args.amount REQUIRE ALL(v IN g, v.n < env.limit)",
@@ -67,7 +67,7 @@ pub(super) const CHURN_BODIES: [(&str, &str); 3] = [
 ];
 
 /// Policy bodies exercising each specialised access path over the schema above.
-pub(super) const BODIES: [&str; 6] = [
+pub(crate) const BODIES: [&str; 6] = [
     "LET rows = SELECT ALL r.args.amount FROM risk_signal.COMPLETED AS r WHERE r.args.customer == event.args.customer WITHIN 3 STEPS REQUIRE ALL(v IN rows, v < env.limit)",
     "LET n = SELECT COUNT() FROM risk_signal.COMPLETED AS r WHERE r.args.customer == event.args.customer WITHIN 5s REQUIRE n < env.limit",
     "LET s = SELECT { n: COUNT() total: SUM(r.args.amount) low: MIN(r.args.amount) high: MAX(r.args.amount) } FROM risk_signal.COMPLETED AS r WHERE r.args.customer == event.args.customer WITHIN 5s REQUIRE s.total < env.limit",
@@ -76,14 +76,14 @@ pub(super) const BODIES: [&str; 6] = [
     "LET latest = SELECT LATEST r FROM risk_signal.COMPLETED AS r WHERE r.args.customer == event.args.customer BEFORE event.step LET ratios = SELECT DISTINCT r.args.amount / r.args.divisor FROM risk_signal.COMPLETED AS r WHERE r.args.customer == event.args.customer WITHIN 6s REQUIRE latest EXISTS REQUIRE ALL(x IN ratios, x < env.limit)",
 ];
 
-pub(super) fn policy(body: &str) -> String {
+pub(crate) fn policy(body: &str) -> String {
     format!(
         "{SCHEMA}
 POLICY generated {{ WHEN send_payment.PROPOSED {body} ON PASS ALLOW ON FAIL BLOCK ON MISSING WARN ON ERROR REQUIRE_HUMAN_APPROVAL }}"
     )
 }
 
-pub(super) fn compile(text: &str) -> (CompiledPolicyProgramIr, PhysicalProgramPlan) {
+pub(crate) fn compile(text: &str) -> (CompiledPolicyProgramIr, PhysicalProgramPlan) {
     let ir = compile_sensys_source(
         text,
         LoweringContext {
@@ -102,7 +102,7 @@ pub(super) fn compile(text: &str) -> (CompiledPolicyProgramIr, PhysicalProgramPl
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Spec {
+pub(crate) struct Spec {
     pub risk: bool,
     pub customer: u64,
     pub amount: i64,
@@ -111,7 +111,7 @@ pub(super) struct Spec {
     pub failed: bool,
 }
 
-pub(super) fn build(step: u64, timestamp: i64, spec: Spec) -> Event {
+pub(crate) fn build(step: u64, timestamp: i64, spec: Spec) -> Event {
     let status = if spec.failed {
         EventStatus::Failed
     } else {
@@ -178,7 +178,7 @@ pub(super) fn build(step: u64, timestamp: i64, spec: Spec) -> Event {
 
 /// Deterministic stream: alternating risk_signal/send_payment, customers
 /// round-robin over `keys`, every fourth payment failed, one event per second.
-pub(super) fn generated(step: u64, keys: u64) -> Event {
+pub(crate) fn generated(step: u64, keys: u64) -> Event {
     let pair = (step - 1) / 2;
     let risk = step % 2 == 1;
     build(
@@ -197,7 +197,7 @@ pub(super) fn generated(step: u64, keys: u64) -> Event {
 
 /// Like `generated`, but wall-clock time jitters out of step order by up to
 /// two seconds with period 4 (a divisor of the scaling test's period).
-pub(super) fn generated_skewed(step: u64, keys: u64) -> Event {
+pub(crate) fn generated_skewed(step: u64, keys: u64) -> Event {
     let mut e = generated(step, keys);
     let jitter = [0i64, 2, -1, 1][(step % 4) as usize] * 1_000_000_000;
     e.timestamp = BigInt::from(step as i64 * 1_000_000_000 + jitter);
@@ -209,7 +209,7 @@ pub(super) fn generated_skewed(step: u64, keys: u64) -> Event {
 
 /// Every event is a completed risk_signal for a fresh customer with a fresh
 /// amount: the key space grows with history.
-pub(super) fn generated_churn(step: u64) -> Event {
+pub(crate) fn generated_churn(step: u64) -> Event {
     build(
         step,
         step as i64 * 1_000_000_000,
@@ -224,7 +224,7 @@ pub(super) fn generated_churn(step: u64) -> Event {
     )
 }
 
-pub(super) fn proposed(step: u64, timestamp: i64, customer: &str, amount: i64) -> Event {
+pub(crate) fn proposed(step: u64, timestamp: i64, customer: &str, amount: i64) -> Event {
     let mut e = build(
         step,
         timestamp,
@@ -246,7 +246,7 @@ pub(super) fn proposed(step: u64, timestamp: i64, customer: &str, amount: i64) -
     e
 }
 
-pub(super) fn context(
+pub(crate) fn context(
     history: &[Event],
     step: u64,
     timestamp: i64,

@@ -77,6 +77,7 @@ fn assert_equivalent(
     let expected = evaluate_ir(ir, input);
     let logical = evaluate_plan(&plan, input);
     assert_eq!(expected, logical, "PolicyIR and logical oracle disagree");
+    crate::core_ir::tests::parity::assert_parity(ir, input);
     let result = optimize(&plan, options).unwrap();
     for alternative in &result.alternatives {
         let actual = evaluate_plan(&alternative.plan, input);

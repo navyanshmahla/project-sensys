@@ -10,7 +10,7 @@ pub(crate) mod validate;
 #[cfg(test)]
 mod execution_tests;
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]

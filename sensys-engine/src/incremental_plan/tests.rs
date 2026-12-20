@@ -121,6 +121,7 @@ fn input(rows: &[(i64, i64, bool)]) -> Input {
 fn check(harness: &mut Harness, ir: &CompiledPolicyProgramIr, input: &Input) {
     harness.advance(input);
     let oracle = evaluate_ir(ir, input);
+    crate::core_ir::tests::parity::assert_parity(ir, input);
     assert_eq!(
         harness.outcomes(),
         oracle

@@ -10,11 +10,13 @@
 //! A new feature such as a reward output is one file in `ext/` and one line
 //! in `Registry::builtin`; the IR, `validate` and `eval` do not change.
 //!
-//! `eval` is the reference semantics.
+//! `eval` is the reference semantics. `translate` maps the old PolicyIR onto
+//! the core IR and is temporary.
 
 pub(crate) mod eval;
 pub(crate) mod ext;
 pub(crate) mod ir;
+pub(crate) mod translate;
 pub(crate) mod validate;
 
 #[cfg(test)]
