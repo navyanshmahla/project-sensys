@@ -1,0 +1,15 @@
+[package]
+name = "sensys-py"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Python bindings for the SenSys engine (the sensys._native module)."
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py310", "extension-module"] }
+sensys-engine = { path = "../../sensys-engine" }
