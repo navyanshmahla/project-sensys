@@ -8,10 +8,12 @@
 //! - `data`: our exact values as DBSP row types.
 //! - `compile`: what to keep for a program, and what a decision may skip.
 //! - `backend`: the circuit, its views and the `Backend` implementation.
+//! - `storage`: checkpoints on disk.
 
 pub(crate) mod backend;
 mod compile;
 pub(crate) mod data;
+mod storage;
 
 #[cfg(test)]
 mod tests;

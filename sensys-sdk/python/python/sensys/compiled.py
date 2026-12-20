@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -235,14 +236,18 @@ class Compiled:
         result = json.loads(native(_native.evaluate, self._artifact, json.dumps(payload)))
         return _decision(result)
 
-    def runtime(self, env: dict | None = None, backend: str = "reference") -> "Runtime":
+    def runtime(self, env: dict | None = None, backend: str = "reference", store=None) -> "Runtime":
         """Load the program for a deployment whose environment is `env`.
         The runtime keeps each session's history (see `Runtime`).
 
         `backend` is "reference" (rescans the session's log on every
         decision) or "dbsp" (incremental; only in builds with the `dbsp`
-        feature). Both decide the same."""
-        return Runtime(self, env, backend)
+        feature). Both decide the same.
+
+        `store` is a directory to keep the state in; it implies the dbsp
+        backend. The runtime starts from the directory's last
+        `checkpoint()`, if it has one."""
+        return Runtime(self, env, backend, store)
 
     def session(self, id: str = "", env: dict | None = None, backend: str = "reference") -> "Session":
         """One session on a new runtime: `compiled.runtime(env).session(id)`."""
@@ -288,8 +293,12 @@ class Runtime:
     `warnings` is the check report for this deployment: `env` values are
     known here, so it also finds what only these values make impossible."""
 
-    def __init__(self, compiled: Compiled, env: dict | None = None, backend: str = "reference"):
-        self._native = native(_native.Runtime, compiled._artifact, json.dumps(_encode(env or {})), backend)
+    def __init__(self, compiled: Compiled, env: dict | None = None, backend: str = "reference", store=None):
+        if store is not None:
+            store, backend = os.fspath(store), "dbsp"
+        self._native = native(
+            _native.Runtime, compiled._artifact, json.dumps(_encode(env or {})), backend, store
+        )
         self.warnings = _report(self._native.warnings())
 
     def session(self, id: str = "") -> "Session":
@@ -299,6 +308,12 @@ class Runtime:
         """Decide a proposed tool call against the session's history. Nothing
         is stored. A bad event is decided as malformed, as in `evaluate`."""
         return _decision(json.loads(native(self._native.decide, session, json.dumps(_encode(event)))))
+
+    def checkpoint(self) -> None:
+        """Save every session's state to the runtime's `store`. A runtime
+        opened later on the same directory continues from here; events
+        appended after the last checkpoint must be appended again."""
+        native(self._native.checkpoint)
 
     def append(self, session: str, event: dict) -> None:
         """Add a completed or failed call to the session's history. Raises

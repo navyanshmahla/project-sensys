@@ -341,7 +341,19 @@ fn moves() -> impl Strategy<Value = Vec<Move>> {
 /// to each let's value. Returns how many decisions ran rules, and how many
 /// aggregates running totals answered.
 fn same_answers(program: &str, environment: &str, moves: &[Move]) -> (usize, u64) {
+    same_answers_across_restarts(program, environment, moves, &[])
+}
+
+/// `same_answers`, where the DBSP backend keeps a store and, before each
+/// move listed in `restarts`, checkpoints, shuts down and reopens.
+fn same_answers_across_restarts(
+    program: &str,
+    environment: &str,
+    moves: &[Move],
+    restarts: &[usize],
+) -> (usize, u64) {
     use crate::runtime::{Backend, Context};
+    let store = tempfile::tempdir().unwrap();
     let program = crate::api::load(program).unwrap();
     let environment: Json = serde_json::from_str(environment).unwrap();
     let cx = Context {
@@ -350,10 +362,19 @@ fn same_answers(program: &str, environment: &str, moves: &[Move]) -> (usize, u64
         program,
     };
     let mut reference = crate::runtime::tests::reference();
-    let mut dbsp = super::backend::DbspBackend::new(&cx.program, &cx.registry).unwrap();
+    let open = || match restarts {
+        [] => super::backend::DbspBackend::new(&cx.program, &cx.registry).unwrap(),
+        _ => super::backend::DbspBackend::open(&cx.program, &cx.registry, store.path()).unwrap(),
+    };
+    let mut dbsp = open();
     let mut clocks = [(0u64, 100i64), (0u64, 100i64)];
     let mut ran = 0;
     for (index, m) in moves.iter().enumerate() {
+        if restarts.contains(&index) {
+            dbsp.checkpoint().unwrap();
+            drop(dbsp);
+            dbsp = open();
+        }
         let name = ["a", "b"][m.session];
         if m.action == 3 {
             reference.close(name);
@@ -521,4 +542,108 @@ POLICY tips { WHEN pay.PROPOSED
     pay("proposed", json!({"user": "b"})); // the filter faults on it
     let seen: Vec<(&str, u64)> = outcomes.iter().map(|(outcome, answered)| (outcome.as_str(), *answered)).collect();
     assert_eq!(seen, [("Pass", 1), ("Pass", 1), ("Missing", 1), ("Pass", 2), ("Missing", 2)]);
+}
+
+// ---- Checkpoints ----
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(40))]
+    /// Checkpoint, shut down, reopen, continue: the same answers as a run
+    /// that never stopped.
+    #[test]
+    fn a_restored_backend_continues_where_it_stopped(
+        moves in moves(),
+        restarts in prop::collection::vec(0usize..60, 1..4),
+    ) {
+        same_answers_across_restarts(&artifact(POLICIES), "{}", &moves, &restarts);
+    }
+}
+
+#[test]
+fn a_store_holds_one_program_up_to_its_last_checkpoint() {
+    use crate::runtime::Runtime as Sessions;
+    let source = "SENSYS 1
+TOOL pay { ARGS { user: string amount: number } RESULT {} }
+POLICY cap { WHEN pay.PROPOSED
+  LET spent = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p WHERE p.args.user == event.args.user
+  REQUIRE spent + event.args.amount <= 100 ON PASS ALLOW ON FAIL BLOCK }";
+    let program = artifact(source);
+    let store = tempfile::tempdir().unwrap();
+    let pay = |status: &str, step: u64, amount: u64| {
+        let mut e = json!({"tool": "pay", "status": status, "step": step, "timestamp": step,
+            "tool_call_id": format!("c{step}"), "args": {"user": "u", "amount": amount}});
+        if status == "completed" {
+            e["result"] = json!({});
+        }
+        e.to_string()
+    };
+    let decision = |runtime: &mut Sessions, step: u64, amount: u64| -> Json {
+        serde_json::from_str(&runtime.decide("s", &pay("proposed", step, amount)).unwrap()).unwrap()
+    };
+
+    let mut runtime = Sessions::open_stored(&program, "{}", store.path()).unwrap();
+    runtime.append("s", &pay("completed", 1, 60)).unwrap();
+    runtime.checkpoint().unwrap();
+    runtime.append("s", &pay("completed", 2, 30)).unwrap();
+    assert_eq!(decision(&mut runtime, 3, 20)["outputs"]["decision"], "block"); // 60 + 30 + 20
+    drop(runtime);
+
+    // Step 2 came after the checkpoint, so it is gone; step 1 is not.
+    let mut runtime = Sessions::open_stored(&program, "{}", store.path()).unwrap();
+    assert_eq!(decision(&mut runtime, 3, 20)["outputs"]["decision"], "allow"); // 60 + 20
+    assert_eq!(decision(&mut runtime, 1, 20)["malformed"][0]["reason"], "step_not_increasing");
+    runtime.append("s", &pay("completed", 2, 30)).unwrap();
+    // A second checkpoint replaces the first.
+    runtime.checkpoint().unwrap();
+    drop(runtime);
+    let kept = std::fs::read_dir(store.path().join("dbsp")).unwrap().filter(|e| e.as_ref().unwrap().path().is_dir());
+    assert_eq!(kept.count(), 1, "the first checkpoint was not removed");
+    let mut runtime = Sessions::open_stored(&program, "{}", store.path()).unwrap();
+    assert_eq!(decision(&mut runtime, 3, 20)["outputs"]["decision"], "block");
+    // Ids seen before the checkpoint are still refused.
+    let repeated = pay("proposed", 9, 1).replace("\"c9\"", "\"c1\"");
+    let again: Json = serde_json::from_str(&runtime.decide("s", &repeated).unwrap()).unwrap();
+    assert_eq!(again["malformed"][0]["reason"], "duplicate_id");
+    drop(runtime);
+
+    // Another program's state is refused, and left alone.
+    let other = artifact(&source.replace("<= 100", "<= 500"));
+    let error = Sessions::open_stored(&other, "{}", store.path()).unwrap_err();
+    assert!(error.contains("holds the state of a different program"), "{error}");
+    let mut runtime = Sessions::open_stored(&program, "{}", store.path()).unwrap();
+    assert_eq!(decision(&mut runtime, 3, 20)["outputs"]["decision"], "block");
+
+    // Only a runtime opened on a store can checkpoint.
+    for backend in ["reference", "dbsp"] {
+        let error = Sessions::open_backend(&program, "{}", backend).unwrap().checkpoint().unwrap_err();
+        assert!(error.contains("no store to checkpoint to"), "{error}");
+    }
+}
+
+/// A store that was written to but never checkpointed holds nothing.
+#[test]
+fn a_store_without_a_checkpoint_starts_empty() {
+    use crate::runtime::{Backend, Context};
+    let program = crate::api::load(&artifact(POLICIES)).unwrap();
+    let cx = Context { registry: crate::core_ir::Registry::builtin(), environment: Value::record([]), program };
+    let store = tempfile::tempdir().unwrap();
+    let verify = |step: u64| {
+        let event = json!({"tool": "verify", "status": "completed", "step": step, "timestamp": step,
+            "tool_call_id": format!("c{step}"), "args": {"user": "u"}, "result": {"ok": true}});
+        crate::core_ir::io::decode_event(&cx.program, &event, false).ok().unwrap()
+    };
+    let open = || super::backend::DbspBackend::open(&cx.program, &cx.registry, store.path()).unwrap();
+    let mut backend = open();
+    backend.append(&cx, "s", verify(1)).unwrap();
+    backend.append(&cx, "s", verify(2)).unwrap();
+    assert_eq!(backend.held(), 2);
+    drop(backend);
+
+    let mut backend = open();
+    assert_eq!(backend.held(), 0);
+    // The same events are appended again, as after any crash.
+    backend.append(&cx, "s", verify(1)).unwrap();
+    backend.checkpoint().unwrap();
+    drop(backend);
+    assert_eq!(open().held(), 1);
 }

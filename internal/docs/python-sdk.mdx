@@ -248,6 +248,9 @@ report["rules"][0]["fail"]        # it is also a dict
   default) or `backend="dbsp"`, the fast one. Both decide the same. `dbsp` is
   only in packages built with it (`maturin develop --features dbsp`); see
   [the DBSP backend](/docs/runtime#the-dbsp-backend).
+- `compiled.runtime(env, store="dir")` keeps the state on disk, and
+  `runtime.checkpoint()` saves it. See
+  [Checkpoints](/docs/runtime#checkpoints).
 
 ## Errors
 

@@ -101,3 +101,26 @@ def test_traces_replay_to_a_report(tmp_path):
     trace.write_text("not json\n")
     with pytest.raises(s.SensysError, match=r"t\.jsonl:1: "):
         program().compile().eval_traces(trace)
+
+
+@pytest.mark.skipif(not has_dbsp(), reason="built without dbsp")
+def test_a_store_continues_from_its_last_checkpoint(tmp_path):
+    compiled = program().compile()
+    runtime = compiled.runtime(store=tmp_path / "state")
+    runtime.append("run", pay(1, 60, "completed"))
+    runtime.checkpoint()
+    runtime.append("run", pay(2, 30, "completed"))  # after the checkpoint: lost
+    assert runtime.decide("run", pay(3, 20)).decision == "block"
+    del runtime
+
+    runtime = compiled.runtime(store=tmp_path / "state")
+    assert runtime.decide("run", pay(3, 20)).decision == "allow"
+    assert runtime.decide("run", pay(1, 20)).malformed[0]["reason"] == "step_not_increasing"
+
+    with pytest.raises(s.SensysError, match="no store to checkpoint to"):
+        compiled.runtime().checkpoint()
+    other = program()
+    other.policy("more", on=other.tool("ping"), require=s.event.step > 0, on_pass=s.ALLOW, on_fail=s.BLOCK)
+    del runtime
+    with pytest.raises(s.SensysError, match="different program"):
+        other.compile().runtime(store=tmp_path / "state")

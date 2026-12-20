@@ -45,6 +45,10 @@ pub(crate) trait Backend {
     fn decide(&mut self, cx: &Context, session: &str, event: &CoreEvent) -> CoreEvaluation;
     /// Forget a session.
     fn close(&mut self, session: &str);
+    /// Save the state to the backend's store, if it has one.
+    fn checkpoint(&mut self) -> Result<(), String> {
+        Err("this runtime has no store to checkpoint to".into())
+    }
 }
 
 pub struct Runtime {
@@ -71,6 +75,29 @@ impl Runtime {
     /// on every decision) or `dbsp` (incremental; needs the `dbsp` cargo
     /// feature). Both decide the same.
     pub fn open_backend(program: &str, environment: &str, backend: &str) -> Result<Self, String> {
+        Self::load(program, environment, backend, None)
+    }
+
+    /// `open` with the `dbsp` backend and its state kept in the directory
+    /// `store`. `checkpoint` saves there; opening the same directory again
+    /// continues from the last checkpoint. Everything after it is gone: the
+    /// caller appends those events again. A directory written for another
+    /// program is refused.
+    pub fn open_stored(program: &str, environment: &str, store: &std::path::Path) -> Result<Self, String> {
+        Self::load(program, environment, "dbsp", Some(store))
+    }
+
+    /// Saves every session's state to the store given to `open_stored`.
+    pub fn checkpoint(&mut self) -> Result<(), String> {
+        self.backend.checkpoint().map_err(message)
+    }
+
+    fn load(
+        program: &str,
+        environment: &str,
+        backend: &str,
+        store: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
         let program = load(program)?;
         let environment: Json = serde_json::from_str(environment)
             .map_err(|e| message(format!("environment: invalid JSON: {e}")))?;
@@ -80,11 +107,18 @@ impl Runtime {
         let backend: Box<dyn Backend> = match backend {
             "reference" => Box::new(reference::ReferenceBackend::default()),
             #[cfg(feature = "dbsp")]
-            "dbsp" => Box::new(dbsp::backend::DbspBackend::new(&program, &registry).map_err(message)?),
+            "dbsp" => Box::new(
+                match store {
+                    Some(dir) => dbsp::backend::DbspBackend::open(&program, &registry, dir),
+                    None => dbsp::backend::DbspBackend::new(&program, &registry),
+                }
+                .map_err(message)?,
+            ),
             #[cfg(not(feature = "dbsp"))]
             "dbsp" => return Err(message("this build has no dbsp backend (cargo feature `dbsp`)")),
             other => return Err(message(format!("unknown backend `{other}`"))),
         };
+        let _ = store;
         Ok(Self { cx: Context { program, registry, environment }, backend, warnings })
     }
 

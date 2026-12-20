@@ -17,7 +17,10 @@ use crate::optimizer::reference::{Exact, Value};
 use crate::runtime::{Backend, Context};
 use dbsp::typed_batch::IndexedZSetReader;
 use dbsp::utils::Tup2;
+use super::storage::Store;
+use dbsp::circuit::CircuitConfig;
 use dbsp::{DBSPHandle, OrdIndexedZSet, OutputHandle, RootCircuit, Runtime, ZSetHandle};
+use std::path::Path;
 use num_bigint::BigInt;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -54,34 +57,102 @@ pub(crate) struct DbspBackend {
     plan: Plan,
     circuit: DBSPHandle,
     input: ZSetHandle<Entry>,
+    /// The switch of `build`.
+    replay: ZSetHandle<u8>,
     output: OutputHandle<Indexed>,
     views: HashMap<(String, u32), Partition>,
     tips: BTreeMap<String, Tip>,
+    store: Option<Store>,
     /// Aggregates answered from running totals, for tests and reports.
     answered: Cell<u64>,
 }
 
-fn build(circuit: &mut RootCircuit) -> anyhow::Result<(ZSetHandle<Entry>, OutputHandle<Indexed>)> {
+type Handles = (ZSetHandle<Entry>, ZSetHandle<u8>, OutputHandle<Indexed>);
+
+/// Entries flow to the output through a join with a one-row switch. The
+/// join keeps every entry (that is the state a checkpoint saves), and
+/// turning the switch off and on again makes the circuit send everything it
+/// holds, which is how the views are rebuilt after a restore.
+fn build(circuit: &mut RootCircuit) -> anyhow::Result<Handles> {
     let (entries, input) = circuit.add_input_zset::<Entry>();
-    let indexed = entries.map_index(|e| (Tup2(e.row.session.clone(), e.relation), e.clone()));
-    Ok((input, indexed.output()))
+    let (switch, replay) = circuit.add_input_zset::<u8>();
+    let held = entries.map_index(|e| (SWITCH, e.clone()));
+    let on = switch.map_index(|s| (*s, ()));
+    let live = held.join(&on, |_, e, _| e.clone());
+    let indexed = live.map_index(|e| (Tup2(e.row.session.clone(), e.relation), e.clone()));
+    Ok((input, replay, indexed.output()))
 }
 
+const SWITCH: u8 = 0;
+
 impl DbspBackend {
+    /// A backend that keeps everything in memory.
     pub(crate) fn new(program: &CoreProgram, registry: &Registry) -> Result<Self, String> {
         // One worker: a transaction carries one event, and more workers
         // only add hand-off cost.
-        let (circuit, (input, output)) =
-            Runtime::init_circuit(1, build).map_err(|e| format!("dbsp: {e}"))?;
-        Ok(Self {
+        Self::start(program, registry, CircuitConfig::with_workers(1), None, BTreeMap::new(), false)
+    }
+
+    /// A backend whose state is checkpointed in `dir` (`storage`). Starts
+    /// from the directory's checkpoint when it has one.
+    pub(crate) fn open(program: &CoreProgram, registry: &Registry, dir: &Path) -> Result<Self, String> {
+        let store = Store::new(dir, program)?;
+        let manifest = store.load()?;
+        let config = store.config(manifest.as_ref())?;
+        let tips = match &manifest {
+            Some(manifest) => manifest.tips()?,
+            None => BTreeMap::new(),
+        };
+        Self::start(program, registry, config, Some(store), tips, manifest.is_some())
+    }
+
+    fn start(
+        program: &CoreProgram,
+        registry: &Registry,
+        config: CircuitConfig,
+        store: Option<Store>,
+        tips: BTreeMap<String, Tip>,
+        restored: bool,
+    ) -> Result<Self, String> {
+        let (circuit, (input, replay, output)) =
+            Runtime::init_circuit(config, build).map_err(|e| format!("dbsp: {e}"))?;
+        let mut backend = Self {
             plan: compile(program, registry),
             circuit,
             input,
+            replay,
             output,
             views: HashMap::new(),
-            tips: BTreeMap::new(),
+            tips,
+            store,
             answered: Cell::new(0),
-        })
+        };
+        if restored {
+            // The restored switch is on. Off: the circuit takes everything
+            // back, which there are no views yet to apply to.
+            backend.replay.push(SWITCH, -1);
+            backend.circuit.transaction().map_err(|e| format!("dbsp: {e}"))?;
+            backend.output.consolidate();
+        }
+        // On: everything the circuit holds arrives as insertions.
+        backend.replay.push(SWITCH, 1);
+        backend.commit();
+        Ok(backend)
+    }
+
+    /// Saves the state so that `open` on the same directory continues from
+    /// here.
+    fn save(&mut self) -> Result<(), String> {
+        let Some(store) = &self.store else {
+            return Err("this runtime has no store to checkpoint to".into());
+        };
+        let checkpoint = self.circuit.checkpoint().run().map_err(|e| format!("dbsp checkpoint: {e}"))?;
+        store.publish(checkpoint.uuid, &self.tips)?;
+        // Older checkpoints are unreachable now.
+        self.circuit
+            .gc_checkpoint([checkpoint.uuid].into(), false)
+            .map_err(|e| format!("dbsp checkpoint cleanup: {e}"))?;
+        Ok(())
     }
 
     /// Runs the pushed changes through the circuit and applies what comes
@@ -310,6 +381,10 @@ impl Backend for DbspBackend {
         };
         let lookup = Lookup { backend: self, cx, input: &input, session };
         evaluate_over(&cx.program, &cx.registry, &input, &lookup)
+    }
+
+    fn checkpoint(&mut self) -> Result<(), String> {
+        self.save()
     }
 
     fn close(&mut self, session: &str) {

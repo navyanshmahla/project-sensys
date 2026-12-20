@@ -226,6 +226,54 @@ decision costs what the rows under the key cost: about 220 µs for 80 rows.
 Reproduce with
 `cargo test --release --features dbsp --lib -- --ignored --nocapture scaling`.
 
+### Checkpoints
+
+A runtime opened on a directory keeps its state there:
+
+```python
+runtime = compiled.runtime(env={...}, store="state/refunds")   # implies dbsp
+runtime.append(session, event)
+runtime.checkpoint()            # everything so far is on disk
+```
+
+```rust
+let mut runtime = Runtime::open_stored(&program, &environment, dir)?;
+runtime.checkpoint()?;
+```
+
+- Opening a directory that has a checkpoint continues from it: every
+  session's rows, its last step, its newest time and the ids it has seen.
+- A checkpoint is all or nothing. What was appended after the last one is
+  gone after a restart, and the caller appends those events again. A crash
+  during `checkpoint()` leaves the previous checkpoint in place.
+- Each checkpoint replaces the one before it.
+- The directory belongs to one program. Opening it with a different program
+  (a different artifact hash) or an engine with another store format is an
+  error, and nothing is touched. The environment is not part of the state
+  and may change between runs.
+- One process at a time may have a directory open.
+
+Layout (`dbsp/storage.rs`):
+
+```text
+state/refunds/dbsp/             DBSP's own storage: the rows of every relation
+state/refunds/checkpoint.json   which DBSP checkpoint is current, the program's
+                                hash, and each session's last step, newest
+                                time and seen ids
+```
+
+`checkpoint.json` is replaced with one rename after DBSP has written its
+part, and that rename is what makes the new checkpoint the current one.
+Lookup tables and running totals are not stored. They are rebuilt on open
+from the rows DBSP restores.
+
+Limits today:
+
+- A failed write to DBSP's storage during an append stops the process (it
+  panics). Restart from the last checkpoint.
+- Every id a session has seen is kept until the session is closed, in
+  memory and in `checkpoint.json`.
+
 ### Building
 
 - **Opt-in.** DBSP brings in about 460 crates and roughly two minutes of
@@ -242,8 +290,8 @@ Reproduce with
 - **One worker thread.** A transaction carries one event, and more workers
   only add hand-off cost (about 100 µs per append with four).
 
-Not built yet: checkpoints to disk; running results for windows, `MIN`/`MAX`,
-`LATEST` and joins (those read their rows).
+Not built yet: running results for windows, `MIN`/`MAX`, `LATEST` and joins
+(those read their rows).
 
 ## From Python
 

@@ -80,10 +80,18 @@ struct Runtime(sensys_engine::Runtime);
 #[pymethods]
 impl Runtime {
     #[new]
-    fn new(program: &str, environment: &str, backend: &str) -> PyResult<Self> {
-        sensys_engine::Runtime::open_backend(program, environment, backend)
-            .map(Self)
-            .map_err(SensysError::new_err)
+    #[pyo3(signature = (program, environment, backend, store=None))]
+    fn new(program: &str, environment: &str, backend: &str, store: Option<&str>) -> PyResult<Self> {
+        match store {
+            Some(dir) => sensys_engine::Runtime::open_stored(program, environment, std::path::Path::new(dir)),
+            None => sensys_engine::Runtime::open_backend(program, environment, backend),
+        }
+        .map(Self)
+        .map_err(SensysError::new_err)
+    }
+
+    fn checkpoint(&mut self) -> PyResult<()> {
+        self.0.checkpoint().map_err(SensysError::new_err)
     }
 
     /// The check report for this deployment's environment, plus its `text`.
