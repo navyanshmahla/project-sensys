@@ -244,6 +244,10 @@ report["rules"][0]["fail"]        # it is also a dict
 - `compiled.session(id, env=)` is a shortcut for a runtime with one session.
 - Trace files are JSON Lines. See [Runtime](/docs/runtime#batch-mode) for the
   format and the report.
+- `runtime`, `session` and `eval_traces` take `backend="reference"` (the
+  default) or `backend="dbsp"`, the fast one. Both decide the same. `dbsp` is
+  only in packages built with it (`maturin develop --features dbsp`); see
+  [the DBSP backend](/docs/runtime#the-dbsp-backend).
 
 ## Errors
 

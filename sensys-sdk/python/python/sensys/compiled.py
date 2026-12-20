@@ -235,18 +235,24 @@ class Compiled:
         result = json.loads(native(_native.evaluate, self._artifact, json.dumps(payload)))
         return _decision(result)
 
-    def runtime(self, env: dict | None = None) -> "Runtime":
+    def runtime(self, env: dict | None = None, backend: str = "reference") -> "Runtime":
         """Load the program for a deployment whose environment is `env`.
-        The runtime keeps each session's history (see `Runtime`)."""
-        return Runtime(self, env)
+        The runtime keeps each session's history (see `Runtime`).
 
-    def session(self, id: str = "", env: dict | None = None) -> "Session":
+        `backend` is "reference" (rescans the session's log on every
+        decision) or "dbsp" (incremental; only in builds with the `dbsp`
+        feature). Both decide the same."""
+        return Runtime(self, env, backend)
+
+    def session(self, id: str = "", env: dict | None = None, backend: str = "reference") -> "Session":
         """One session on a new runtime: `compiled.runtime(env).session(id)`."""
-        return self.runtime(env).session(id)
+        return self.runtime(env, backend).session(id)
 
-    def eval_traces(self, *paths, env: dict | None = None, max_examples: int = 5) -> "TraceReport":
+    def eval_traces(
+        self, *paths, env: dict | None = None, max_examples: int = 5, backend: str = "reference"
+    ) -> "TraceReport":
         """Replay recorded traces (see `Runtime.replay`) on a new runtime."""
-        return self.runtime(env).replay(*paths, max_examples=max_examples)
+        return self.runtime(env, backend).replay(*paths, max_examples=max_examples)
 
     def __eq__(self, other):
         return isinstance(other, Compiled) and self.to_json() == other.to_json()
@@ -282,8 +288,8 @@ class Runtime:
     `warnings` is the check report for this deployment: `env` values are
     known here, so it also finds what only these values make impossible."""
 
-    def __init__(self, compiled: Compiled, env: dict | None = None):
-        self._native = native(_native.Runtime, compiled._artifact, json.dumps(_encode(env or {})))
+    def __init__(self, compiled: Compiled, env: dict | None = None, backend: str = "reference"):
+        self._native = native(_native.Runtime, compiled._artifact, json.dumps(_encode(env or {})), backend)
         self.warnings = _report(self._native.warnings())
 
     def session(self, id: str = "") -> "Session":

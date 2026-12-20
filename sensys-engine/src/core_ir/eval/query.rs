@@ -16,7 +16,7 @@ impl Executor<'_> {
             return Err(error("cyclic plan"));
         }
         let result = match self.nodes.get(&id).copied() {
-            Some(op) => self.op(op),
+            Some(op) => self.op(id, op),
             None => Err(error("unknown plan node")),
         };
         self.active_nodes.remove(&id);
@@ -44,7 +44,7 @@ impl Executor<'_> {
                 mode: Cardinality::Scalar,
                 ..
             } => {
-                let value = self.op(op).and_then(Data::value);
+                let value = self.op(id, op).and_then(Data::value);
                 self.lets.insert(name.into(), value.clone());
                 value.map(|v| present(&v))
             }
@@ -55,11 +55,11 @@ impl Executor<'_> {
             Op::Limit { input, count } | Op::TopK { input, count, .. } => {
                 Ok(*count > 0 && self.nonempty(name, *input)?)
             }
-            op => Ok(!self.op(op)?.rows()?.is_empty()),
+            op => Ok(!self.op(id, op)?.rows()?.is_empty()),
         }
     }
 
-    fn op(&mut self, op: &Op) -> EvalResult<Data> {
+    fn op(&mut self, id: NodeId, op: &Op) -> EvalResult<Data> {
         let rows = match op {
             Op::Scan {
                 kind,
@@ -68,8 +68,12 @@ impl Executor<'_> {
                 window,
             } => {
                 let input = self.input;
+                let candidates = match self.rows {
+                    Some((rule, source)) => source.scan(rule, id),
+                    None => input.history.iter().collect(),
+                };
                 let mut rows = Vec::new();
-                for event in &input.history {
+                for event in candidates {
                     if event.kind != *kind || !matches_all(&event.value, matching) {
                         continue;
                     }

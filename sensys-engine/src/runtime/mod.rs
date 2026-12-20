@@ -13,9 +13,7 @@
 //!
 //! This type speaks JSON (see `core_ir::io`), like `crate::api`.
 
-// Only its tests use it until the backend is built on it.
 #[cfg(feature = "dbsp")]
-#[allow(dead_code)]
 mod dbsp;
 mod reference;
 mod trace;
@@ -66,17 +64,28 @@ impl Runtime {
     /// deployment whose environment is `environment` (JSON, typed by the
     /// program's environment schema; absent fields take their defaults).
     pub fn open(program: &str, environment: &str) -> Result<Self, String> {
+        Self::open_backend(program, environment, "reference")
+    }
+
+    /// `open` with a named backend: `reference` (the whole log, rescanned
+    /// on every decision) or `dbsp` (incremental; needs the `dbsp` cargo
+    /// feature). Both decide the same.
+    pub fn open_backend(program: &str, environment: &str, backend: &str) -> Result<Self, String> {
         let program = load(program)?;
         let environment: Json = serde_json::from_str(environment)
             .map_err(|e| message(format!("environment: invalid JSON: {e}")))?;
         let environment = decode_environment(&program, Some(&environment)).map_err(message)?;
         let registry = Registry::builtin();
         let warnings = check_deployed(&program, &registry, &environment);
-        Ok(Self {
-            cx: Context { program, registry, environment },
-            backend: Box::new(reference::ReferenceBackend::default()),
-            warnings,
-        })
+        let backend: Box<dyn Backend> = match backend {
+            "reference" => Box::new(reference::ReferenceBackend::default()),
+            #[cfg(feature = "dbsp")]
+            "dbsp" => Box::new(dbsp::backend::DbspBackend::new(&program).map_err(message)?),
+            #[cfg(not(feature = "dbsp"))]
+            "dbsp" => return Err(message("this build has no dbsp backend (cargo feature `dbsp`)")),
+            other => return Err(message(format!("unknown backend `{other}`"))),
+        };
+        Ok(Self { cx: Context { program, registry, environment }, backend, warnings })
     }
 
     /// The checker's report for this deployment: `env` paths are the loaded

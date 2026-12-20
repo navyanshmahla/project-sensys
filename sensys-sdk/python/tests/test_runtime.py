@@ -24,9 +24,27 @@ def pay(step, amount, status="proposed", run=None):
                         args={"user": "u", "amount": amount})
 
 
-def test_a_session_remembers_what_was_appended():
+def has_dbsp() -> bool:
+    try:
+        program().compile().runtime(backend="dbsp")
+        return True
+    except s.SensysError as error:
+        assert "no dbsp backend" in str(error)
+        return False
+
+
+BACKENDS = ["reference", pytest.param("dbsp", marks=pytest.mark.skipif(not has_dbsp(), reason="built without dbsp"))]
+
+
+def test_unknown_backends_are_refused():
+    with pytest.raises(s.SensysError, match="unknown backend `fast`"):
+        program().compile().runtime(backend="fast")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_session_remembers_what_was_appended(backend):
     compiled = program().compile()
-    session = compiled.session("run-1")
+    session = compiled.session("run-1", backend=backend)
     history = []
     for step, amount, status in [(1, 60, "proposed"), (2, 60, "completed"), (3, 50, "proposed"),
                                  (4, 30, "completed"), (5, 10, "proposed"), (6, 11, "proposed")]:

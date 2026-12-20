@@ -273,12 +273,13 @@ fn sweep(program: &CoreProgram, seed: u64, cases: usize) -> BTreeMap<String, usi
         };
         let decoded = super::api::api_agrees(&artifact, program, &input);
         *seen.entry(format!("api {}", if decoded { "decoded" } else { "rejected" })).or_default() += 1;
-        let ran = crate::runtime::tests::backend_agrees(
-            crate::runtime::tests::reference(),
-            program,
-            &crate::core_ir::tools::tool_input(&input),
-        );
-        *seen.entry(format!("runtime {}", if ran { "ran" } else { "refused" })).or_default() += 1;
+        let tool_input = crate::core_ir::tools::tool_input(&input);
+        for (name, backend) in crate::runtime::tests::backends(program) {
+            let ran = crate::runtime::tests::backend_agrees(backend, program, &tool_input);
+            if name == "reference" {
+                *seen.entry(format!("runtime {}", if ran { "ran" } else { "refused" })).or_default() += 1;
+            }
+        }
         let result = evaluate_core(program, &input);
         assert_eq!(evaluate_plan(&logical(program), &input), result);
         for p in result.policies {

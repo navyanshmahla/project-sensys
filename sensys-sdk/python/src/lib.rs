@@ -80,8 +80,8 @@ struct Runtime(sensys_engine::Runtime);
 #[pymethods]
 impl Runtime {
     #[new]
-    fn new(program: &str, environment: &str) -> PyResult<Self> {
-        sensys_engine::Runtime::open(program, environment)
+    fn new(program: &str, environment: &str, backend: &str) -> PyResult<Self> {
+        sensys_engine::Runtime::open_backend(program, environment, backend)
             .map(Self)
             .map_err(SensysError::new_err)
     }

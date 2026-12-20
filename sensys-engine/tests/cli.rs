@@ -438,6 +438,17 @@ fn eval_replays_traces_from_source_or_artifact() {
     };
     let report = json(&artifact);
     assert_eq!(report, json(&source));
+
+    // The dbsp backend gives the same report, where the build has it.
+    let dbsp = sensys().arg("eval").arg(&source).arg(&trace).args(["--format", "json", "--backend", "dbsp"]).output().unwrap();
+    if cfg!(feature = "dbsp") {
+        assert!(dbsp.status.success(), "{}", stderr(&dbsp));
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&dbsp.stdout).unwrap(), report);
+    } else {
+        assert!(stderr(&dbsp).contains("no dbsp backend"), "{}", stderr(&dbsp));
+    }
+    let unknown = sensys().arg("eval").arg(&source).arg(&trace).args(["--backend", "fast"]).output().unwrap();
+    assert!(stderr(&unknown).contains("unknown backend `fast`"), "{}", stderr(&unknown));
     assert_eq!(report["rules"][0]["fail"], 1);
     assert_eq!(report["outputs"]["decision"]["block"], 2);
 

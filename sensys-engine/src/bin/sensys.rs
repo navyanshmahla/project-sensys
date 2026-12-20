@@ -95,9 +95,14 @@ fn eval(args: Vec<String>) -> Result<i32, String> {
     let mut environment = None;
     let mut json = false;
     let mut max_examples = 5;
+    let mut backend = String::from("reference");
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--backend" => {
+                index += 1;
+                backend = value_arg(&args, index, "--backend")?;
+            }
             "--env" => {
                 index += 1;
                 environment = Some(PathBuf::from(value_arg(&args, index, "--env")?));
@@ -152,7 +157,8 @@ fn eval(args: Vec<String>) -> Result<i32, String> {
         Some(path) => read(path)?,
         None => "{}".into(),
     };
-    let mut runtime = Runtime::open(&program, &environment).map_err(|e| api_error(&e))?;
+    let mut runtime =
+        Runtime::open_backend(&program, &environment, &backend).map_err(|e| api_error(&e))?;
     if runtime.warnings().problems() > 0 {
         eprint!("{}", runtime.warnings().render_text());
     }
@@ -398,7 +404,7 @@ fn usage() -> String {
   sensys hash <artifact>
   sensys plan <path.sensys> [--stage physical|incremental] [--out plan.json]
   sensys check <path.sensys> [--format text|json]
-  sensys eval <path.sensys|artifact.json> <trace.jsonl>... [--env env.json] [--format text|json] [--max-examples n]
+  sensys eval <path.sensys|artifact.json> <trace.jsonl>... [--env env.json] [--format text|json] [--max-examples n] [--backend reference|dbsp]
 
 Defaults:
   --format          json

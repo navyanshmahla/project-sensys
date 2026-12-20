@@ -74,14 +74,45 @@ pub(crate) struct LetEvaluation {
     pub let_evaluations: BTreeMap<String, usize>,
 }
 
+/// Where scans get their rows when they do not read `CoreInput::history`.
+///
+/// `scan` returns, in log order, the history rows the scan `node` of rule
+/// `rule` (its position in the program) may need. It may leave out a row
+/// only when the scan, or a filter directly on it, would have dropped that
+/// row without a fault. Rows the scan does not match are ignored.
+pub(crate) trait Rows {
+    fn scan(&self, rule: usize, node: NodeId) -> Vec<&CoreEvent>;
+}
+
 pub(crate) fn evaluate(
     program: &CoreProgram,
     registry: &Registry,
     input: &CoreInput,
 ) -> CoreEvaluation {
+    evaluate_rows(program, registry, input, None)
+}
+
+/// `evaluate`, with every scan reading from `rows` instead of
+/// `input.history`.
+pub(crate) fn evaluate_over(
+    program: &CoreProgram,
+    registry: &Registry,
+    input: &CoreInput,
+    rows: &dyn Rows,
+) -> CoreEvaluation {
+    evaluate_rows(program, registry, input, Some(rows))
+}
+
+fn evaluate_rows(
+    program: &CoreProgram,
+    registry: &Registry,
+    input: &CoreInput,
+    rows: Option<&dyn Rows>,
+) -> CoreEvaluation {
     let mut rules = Vec::with_capacity(program.rules.len());
-    for rule in &program.rules {
+    for (index, rule) in program.rules.iter().enumerate() {
         let mut executor = Executor::new(rule, registry, input);
+        executor.rows = rows.map(|rows| (index, rows));
         let (outcome, fault) = match executor.outcome() {
             Ok(outcome) => (outcome, None),
             Err(Fault::Missing) => (Outcome::Missing, Some(Fault::Missing)),
@@ -170,10 +201,24 @@ pub(crate) fn evaluate_let(
     }
 }
 
+/// Evaluate an expression that reads only the decided event and the
+/// environment (no row, let or variable).
+pub(crate) fn evaluate_closed(
+    rule: &Rule,
+    registry: &Registry,
+    input: &CoreInput,
+    expr: &CoreExpr,
+) -> EvalResult<Value> {
+    Executor::new(rule, registry, input).eval(expr, &Frame::default())
+}
+
 struct Executor<'a> {
     rule: &'a Rule,
     registry: &'a Registry,
     input: &'a CoreInput,
+    /// The rule's position and the source of its scans' rows, when that is
+    /// not `input.history`.
+    rows: Option<(usize, &'a dyn Rows)>,
     nodes: BTreeMap<NodeId, &'a Op>,
     lets: BTreeMap<String, EvalResult<Value>>,
     presence: BTreeMap<String, EvalResult<bool>>,
@@ -188,6 +233,7 @@ impl<'a> Executor<'a> {
             rule,
             registry,
             input,
+            rows: None,
             nodes: rule.nodes.iter().map(|n| (n.id, &n.op)).collect(),
             lets: BTreeMap::new(),
             presence: BTreeMap::new(),
@@ -321,7 +367,7 @@ fn present(value: &Value) -> bool {
     }
 }
 
-fn matches_all(value: &Value, matching: &[FieldMatch]) -> bool {
+pub(crate) fn matches_all(value: &Value, matching: &[FieldMatch]) -> bool {
     matching
         .iter()
         .all(|m| match (value.clone().path(&m.path), literal(&m.value)) {

@@ -5,8 +5,12 @@
 //! reference evaluator, so it must always agree with
 //! `runtime::reference`.
 //!
-//! `data` is the bridge between our exact values and DBSP's row types.
+//! - `data`: our exact values as DBSP row types.
+//! - `compile`: what to keep for a program, and what a decision may skip.
+//! - `backend`: the circuit, its views and the `Backend` implementation.
 
+pub(crate) mod backend;
+mod compile;
 pub(crate) mod data;
 
 #[cfg(test)]

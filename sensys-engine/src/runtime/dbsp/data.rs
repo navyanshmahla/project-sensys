@@ -159,8 +159,8 @@ fn read(data: &mut &[u8]) -> Option<Value> {
 }
 
 /// One log entry as a DBSP row. Ordering and equality are DBSP's own
-/// (field by field); the engine's order is always computed from `step`,
-/// `id` and the decoded value.
+/// (field by field); the engine's order is always computed from the decoded
+/// event.
 #[derive(
     Clone,
     Default,
@@ -181,34 +181,60 @@ fn read(data: &mut &[u8]) -> Option<Value> {
 pub(crate) struct Stored {
     pub session: String,
     pub step: u64,
-    /// Nanoseconds. Events outside `i128` are refused at admission.
-    pub time: i128,
+    /// Nanoseconds, as a big-endian two's complement integer of any size.
+    pub time: Vec<u8>,
     pub id: String,
     /// `encode` of the event's value.
     pub value: Vec<u8>,
 }
 
 impl Stored {
-    /// `None` when the timestamp does not fit `i128` nanoseconds.
-    pub(crate) fn new(session: &str, event: &CoreEvent) -> Option<Self> {
-        Some(Self {
+    pub(crate) fn new(session: &str, event: &CoreEvent) -> Self {
+        Self {
             session: session.into(),
             step: event.step,
-            time: i128::try_from(&event.time).ok()?,
+            time: event.time.to_signed_bytes_be(),
             id: event.id.clone(),
             value: encode(&event.value),
-        })
+        }
     }
 
-    /// The event back, for the evaluator. `kind` is not stored: each kind
-    /// has its own input.
+    /// The event back, for the evaluator. `kind` is not stored: the
+    /// relation a row sits in says what it is.
     pub(crate) fn event(&self, kind: &str) -> Option<CoreEvent> {
         Some(CoreEvent {
             kind: kind.into(),
             step: self.step,
-            time: BigInt::from(self.time),
+            time: BigInt::from_signed_bytes_be(&self.time),
             id: self.id.clone(),
             value: decode(&self.value)?,
         })
     }
+}
+
+/// A log entry inside one relation (`compile::Relation`): the row a scan
+/// reads, under the key the scan is looked up by.
+#[derive(
+    Clone,
+    Default,
+    Debug,
+    Eq,
+    PartialEq,
+    Ord,
+    PartialOrd,
+    Hash,
+    SizeOf,
+    Archive,
+    Serialize,
+    rkyv::Deserialize,
+    IsNone,
+    OrdRepr,
+)]
+#[archive_attr(derive(Ord, Eq, PartialEq, PartialOrd))]
+pub(crate) struct Entry {
+    pub relation: u32,
+    /// False when the row has no usable key; such rows answer every lookup.
+    pub keyed: bool,
+    pub key: Vec<u8>,
+    pub row: Stored,
 }

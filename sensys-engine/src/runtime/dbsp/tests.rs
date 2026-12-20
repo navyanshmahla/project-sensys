@@ -84,12 +84,11 @@ fn event(step: u64, user: &str, amount: i64) -> CoreEvent {
 }
 
 #[test]
-fn stored_events_round_trip_and_reject_huge_times() {
-    let e = event(7, "u", 3);
-    assert_eq!(Stored::new("s", &e).unwrap().event("tool_completed"), Some(e.clone()));
-    let mut far = e;
-    far.time = BigInt::from(i128::MAX) + 1;
-    assert_eq!(Stored::new("s", &far), None);
+fn stored_events_round_trip_at_any_time() {
+    let mut e = event(7, "u", 3);
+    assert_eq!(Stored::new("s", &e).event("tool_completed"), Some(e.clone()));
+    e.time = BigInt::from(i128::MIN) * BigInt::from(1000);
+    assert_eq!(Stored::new("s", &e).event("tool_completed"), Some(e));
 }
 
 type ByUser = OrdIndexedZSet<Tup2<String, Vec<u8>>, Stored>;
@@ -124,15 +123,312 @@ fn rows_flow_through_a_circuit() {
         }
     };
     for (session, e) in [("a", event(1, "u1", 5)), ("a", event(2, "u2", 6)), ("b", event(1, "u1", 7)), ("a", event(3, "u1", 8))] {
-        input.push(Stored::new(session, &e).unwrap(), 1);
+        input.push(Stored::new(session, &e), 1);
         step(&mut circuit, &mut view);
     }
     let key = |session: &str, user: &str| (session.to_string(), encode_key(&[Value::String(user.into())]));
     assert_eq!(view[&key("a", "u1")], [1, 3]);
     assert_eq!(view[&key("a", "u2")], [2]);
     assert_eq!(view[&key("b", "u1")], [1]);
-    input.push(Stored::new("a", &event(1, "u1", 5)).unwrap(), -1);
+    input.push(Stored::new("a", &event(1, "u1", 5)), -1);
     step(&mut circuit, &mut view);
     assert_eq!(view[&key("a", "u1")], [3]);
     circuit.kill().unwrap();
+}
+
+// ---- The backend against the reference ----
+
+use super::compile::{compile, Retention};
+use serde_json::{json, Value as Json};
+
+const POLICIES: &str = "SENSYS 1
+TOOL pay { ARGS { user: string? amount: number note: string? } RESULT {} }
+TOOL verify { ARGS { user: string } RESULT { ok: boolean } }
+ENV { limit: number = 100 }
+RUNTIME { MAX_LATENESS: 20s }
+POLICY cap { WHEN pay.PROPOSED
+  LET spent = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p WHERE p.args.user == event.args.user
+  REQUIRE spent + event.args.amount <= env.limit ON PASS ALLOW ON FAIL BLOCK }
+POLICY burst { WHEN pay.PROPOSED
+  LET recent = SELECT COUNT() FROM pay.COMPLETED AS p
+    WHERE event.args.user == p.args.user AND p.args.amount > 5 WITHIN 4 STEPS
+  REQUIRE recent < 2 ON PASS ALLOW ON FAIL WARN }
+POLICY lately { WHEN pay.PROPOSED
+  LET total = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p WITHIN 30s
+  REQUIRE total <= 80 ON PASS ALLOW ON FAIL REQUIRE_HUMAN_APPROVAL }
+POLICY verified { WHEN pay.PROPOSED
+  LET v = SELECT LATEST v FROM verify.COMPLETED AS v WHERE v.args.user == event.args.user BEFORE event.step
+  REQUIRE v EXISTS REQUIRE v.result.ok ON PASS ALLOW ON FAIL BLOCK }
+POLICY failures { WHEN verify.PROPOSED
+  LET f = SELECT COUNT() FROM pay.FAILED AS p WHERE p.args.user == event.args.user WITHIN 40s
+  REQUIRE f == 0 ON PASS ALLOW ON FAIL BLOCK }
+POLICY flaky { WHEN verify.PROPOSED
+  LET n = SELECT COUNT() FROM pay.FAILED AS p WITHIN 3 STEPS
+  REQUIRE n < 2 ON PASS ALLOW ON FAIL WARN }
+POLICY noted { WHEN verify.PROPOSED
+  LET n = SELECT COUNT() FROM verify.FAILED AS x
+    JOIN pay.COMPLETED AS p ON p.args.user == x.args.user
+    WHERE x.args.user == event.args.user
+  LET flagged = SELECT COUNT() FROM pay.COMPLETED AS p
+    WHERE p.args.note == \"hold\" AND p.args.user == event.args.user
+  REQUIRE n + flagged < 3 ON PASS ALLOW ON FAIL BLOCK }";
+
+fn artifact(source: &str) -> String {
+    let ctx = crate::frontend::LoweringContext {
+        policy_bundle_id: "rt".into(),
+        version: "1".into(),
+        environment_id: "test".into(),
+    };
+    crate::api::compile_source(source, "rt.sensys", ctx).unwrap()
+}
+
+#[test]
+fn the_plan_keys_and_bounds_what_it_can() {
+    let program = crate::api::load(&artifact(POLICIES)).unwrap();
+    let plan = compile(&program);
+    let seen: Vec<(String, Option<String>, String)> = plan
+        .relations
+        .iter()
+        .map(|r| (r.kind.clone(), r.path.as_ref().map(|p| p.join(".")), format!("{:?}", r.retention)))
+        .collect();
+    let row = |kind: &str, path: Option<&str>, retention: &str| {
+        (kind.to_string(), path.map(String::from), retention.to_string())
+    };
+    assert_eq!(
+        seen,
+        [
+            // cap (no window) and burst (4 steps) read the same rows: keep them all.
+            row("tool_completed", Some("args.user"), "Forever"),
+            // lately (30s) and the join in noted (no window).
+            row("tool_completed", None, "Forever"),
+            // verified.
+            row("tool_completed", Some("args.user"), "Forever"),
+            // failures: 40s plus 20s of lateness.
+            row("tool_failed", Some("args.user"), "Nanos(60000000000)"),
+            row("tool_failed", None, "Steps(3)"),
+            // The joined scans in noted: a key needs `Filter(Scan)`.
+            row("tool_failed", None, "Forever"),
+            // The first conjunct is the key, even against a literal.
+            row("tool_completed", Some("args.note"), "Forever"),
+        ]
+    );
+    let probes: Vec<Vec<(bool, bool)>> = plan
+        .rules
+        .iter()
+        .map(|uses| uses.iter().map(|u| (u.probe.is_some(), u.anchor.is_some())).collect())
+        .collect();
+    let (keyed, anchored, all) = ((true, false), (true, true), (false, false));
+    assert_eq!(
+        probes,
+        [vec![keyed], vec![keyed], vec![all], vec![anchored], vec![keyed], vec![all], vec![all, all, keyed]]
+    );
+    assert_eq!(Retention::Steps(3).widest(Retention::Steps(9)), Retention::Steps(9));
+    assert_eq!(Retention::Steps(3).widest(Retention::Nanos(9.into())), Retention::Forever);
+}
+
+/// Windows bound what is kept, and closing a session frees it.
+#[test]
+fn rows_outside_every_window_are_dropped() {
+    use crate::runtime::{Backend, Context};
+    let source = "SENSYS 1
+TOOL pay { ARGS { amount: number } RESULT {} }
+RUNTIME { MAX_LATENESS: 5s }
+POLICY steps { WHEN pay.PROPOSED
+  LET n = SELECT COUNT() FROM pay.COMPLETED AS p WITHIN 5 STEPS
+  REQUIRE n < 100 ON PASS ALLOW ON FAIL BLOCK }
+POLICY time { WHEN pay.PROPOSED
+  LET n = SELECT COUNT() FROM pay.FAILED AS p WITHIN 10s
+  REQUIRE n < 100 ON PASS ALLOW ON FAIL BLOCK }";
+    let program = crate::api::load(&artifact(source)).unwrap();
+    let mut backend = super::backend::DbspBackend::new(&program).unwrap();
+    let cx = Context {
+        program,
+        registry: crate::core_ir::Registry::builtin(),
+        environment: Value::record([]),
+    };
+    let pay = |status: &str, step: u64| {
+        let mut event = json!({"tool": "pay", "status": status, "step": step,
+            "timestamp": step * 1_000_000_000, "tool_call_id": format!("c{step}"), "args": {"amount": 1}});
+        if status == "completed" {
+            event["result"] = json!({});
+        }
+        crate::core_ir::io::decode_event(&cx.program, &event, false).ok().unwrap()
+    };
+    for step in 1..=200 {
+        let status = if step % 2 == 0 { "completed" } else { "failed" };
+        for session in ["a", "b"] {
+            backend.append(&cx, session, pay(status, step)).unwrap();
+        }
+    }
+    // Per session: completed steps 196, 198, 200 (a decision at 201 reaches
+    // back to 196); failed rows no older than 200s - 15s (185..=199, odd).
+    assert_eq!(backend.held(), 2 * (3 + 8));
+    backend.close("a");
+    assert_eq!(backend.held(), 3 + 8);
+    backend.close("b");
+    assert_eq!(backend.held(), 0);
+}
+
+#[derive(Debug, Clone)]
+struct Move {
+    session: usize,
+    /// 0 decide, 1 complete, 2 fail, 3 close.
+    action: usize,
+    verify: bool,
+    user: Option<usize>,
+    amount: i64,
+    /// Zero repeats the last step, which must be refused.
+    step: u64,
+    seconds: i64,
+}
+
+fn moves() -> impl Strategy<Value = Vec<Move>> {
+    let one = (
+        0usize..2,
+        prop_oneof![4 => Just(0usize), 5 => Just(1usize), 2 => Just(2usize), 1 => Just(3usize)],
+        prop::bool::weighted(0.3),
+        prop::option::weighted(0.85, 0usize..3),
+        0i64..70,
+        prop_oneof![1 => Just(0u64), 9 => 1u64..4],
+        -30i64..25,
+    )
+        .prop_map(|(session, action, verify, user, amount, step, seconds)| Move {
+            session,
+            action,
+            verify,
+            user,
+            amount,
+            step,
+            seconds,
+        });
+    prop::collection::vec(one, 1..60)
+}
+
+/// Runs `moves` through both backends. Every answer must be the same, down
+/// to each let's value. Returns how many decisions ran rules.
+fn same_answers(program: &str, environment: &str, moves: &[Move]) -> usize {
+    use crate::runtime::{Backend, Context};
+    let program = crate::api::load(program).unwrap();
+    let environment: Json = serde_json::from_str(environment).unwrap();
+    let cx = Context {
+        environment: crate::core_ir::io::decode_environment(&program, Some(&environment)).unwrap(),
+        registry: crate::core_ir::Registry::builtin(),
+        program,
+    };
+    let mut reference = crate::runtime::tests::reference();
+    let mut dbsp = super::backend::DbspBackend::new(&cx.program).unwrap();
+    let mut clocks = [(0u64, 100i64), (0u64, 100i64)];
+    let mut ran = 0;
+    for (index, m) in moves.iter().enumerate() {
+        let name = ["a", "b"][m.session];
+        if m.action == 3 {
+            reference.close(name);
+            dbsp.close(name);
+            clocks[m.session] = (0, 100);
+            continue;
+        }
+        let (last, newest) = clocks[m.session];
+        let (step, time) = (last + m.step, newest + m.seconds);
+        let user = m.user.map(|u| format!("u{u}"));
+        let mut event = if m.verify {
+            json!({"tool": "verify", "args": {"user": user.unwrap_or("u0".into())}})
+        } else {
+            let mut args = json!({"amount": m.amount});
+            if m.amount % 4 != 0 {
+                args["note"] = json!(if m.amount % 8 < 4 { "hold" } else { "ok" });
+            }
+            if let Some(user) = user {
+                args["user"] = json!(user);
+            }
+            json!({"tool": "pay", "args": args})
+        };
+        event["step"] = json!(step);
+        event["timestamp"] = json!(time * 1_000_000_000);
+        event["tool_call_id"] = json!(format!("{name}{index}"));
+        event["status"] = json!(["proposed", "completed", "failed"][m.action]);
+        if m.action == 1 {
+            event["result"] = if m.verify { json!({"ok": m.amount % 3 != 0}) } else { json!({}) };
+        }
+        let decoded = crate::core_ir::io::decode_event(&cx.program, &event, m.action == 0).ok().unwrap();
+        if m.action == 0 {
+            let expected = reference.decide(&cx, name, &decoded);
+            assert_eq!(dbsp.decide(&cx, name, &decoded), expected, "move {index}: {event}");
+            ran += usize::from(expected.malformed.is_empty());
+        } else {
+            let expected = reference.append(&cx, name, decoded.clone());
+            assert_eq!(dbsp.append(&cx, name, decoded), expected, "move {index}: {event}");
+            if expected.is_ok() {
+                clocks[m.session] = (step, newest.max(time));
+            }
+        }
+    }
+    ran
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+    #[test]
+    fn the_backend_decides_like_the_reference(moves in moves(), limit in 0i64..200) {
+        let program = artifact(POLICIES);
+        same_answers(&program, &json!({"limit": limit}).to_string(), &moves);
+    }
+}
+
+#[test]
+fn the_differential_test_reaches_decisions() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    let program = artifact(POLICIES);
+    let mut runner = TestRunner::deterministic();
+    let mut ran = 0;
+    for _ in 0..40 {
+        let moves = moves().new_tree(&mut runner).unwrap().current();
+        ran += same_answers(&program, "{}", &moves);
+    }
+    assert!(ran > 100, "only {ran} decisions ran rules");
+}
+
+/// Decision and append cost as a session's history grows. Not a test:
+/// `cargo test --release --features dbsp -- --ignored --nocapture scaling`.
+#[test]
+#[ignore]
+fn scaling() {
+    use std::time::Instant;
+    let source = "SENSYS 1
+TOOL pay { ARGS { user: string amount: number } RESULT {} }
+ENV { limit: number = 1000000000 }
+RUNTIME { MAX_LATENESS: 5s }
+POLICY cap { WHEN pay.PROPOSED
+  LET spent = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p WHERE p.args.user == event.args.user
+  REQUIRE spent + event.args.amount <= env.limit ON PASS ALLOW ON FAIL BLOCK }
+POLICY burst { WHEN pay.PROPOSED
+  LET recent = SELECT COUNT() FROM pay.FAILED AS p WITHIN 20 STEPS
+  REQUIRE recent < 10 ON PASS ALLOW ON FAIL WARN }";
+    let program = artifact(source);
+    let event = |status: &str, step: u64| {
+        let mut e = json!({"tool": "pay", "status": status, "step": step, "timestamp": step * 1_000_000,
+            "tool_call_id": format!("c{step}"), "args": {"user": format!("u{}", step % 1000), "amount": 3}});
+        if status == "completed" {
+            e["result"] = json!({});
+        }
+        e.to_string()
+    };
+    println!("{:>9} {:>10} {:>14} {:>14}", "backend", "history", "append", "decide");
+    for backend in ["reference", "dbsp"] {
+        for size in [1_000u64, 10_000, 100_000] {
+            let mut runtime = crate::runtime::Runtime::open_backend(&program, "{}", backend).unwrap();
+            let started = Instant::now();
+            for step in 1..=size {
+                let status = if step % 5 == 0 { "failed" } else { "completed" };
+                runtime.append("s", &event(status, step)).unwrap();
+            }
+            let append = started.elapsed() / size as u32;
+            let rounds = if backend == "reference" { 20 } else { 2000 };
+            let started = Instant::now();
+            for round in 0..rounds {
+                runtime.decide("s", &event("proposed", size + 1 + round)).unwrap();
+            }
+            println!("{backend:>9} {size:>10} {append:>14.2?} {:>14.2?}", started.elapsed() / rounds as u32);
+        }
+    }
 }

@@ -45,6 +45,19 @@ pub(crate) fn reference() -> Box<dyn Backend> {
     Box::new(ReferenceBackend::default())
 }
 
+/// Every backend this build has, by name.
+pub(crate) fn backends(program: &CoreProgram) -> Vec<(&'static str, Box<dyn Backend>)> {
+    #[cfg(feature = "dbsp")]
+    let dbsp: Vec<(&str, Box<dyn Backend>)> =
+        vec![("dbsp", Box::new(super::dbsp::backend::DbspBackend::new(program).unwrap()))];
+    #[cfg(not(feature = "dbsp"))]
+    let dbsp = {
+        let _ = program;
+        Vec::new()
+    };
+    std::iter::once(("reference", reference())).chain(dbsp).collect()
+}
+
 const SOURCE: &str = "SENSYS 1
 TOOL pay { ARGS { user: string amount: number } RESULT {} }
 TOOL ping { ARGS {} RESULT {} }
@@ -85,10 +98,38 @@ fn stream() -> Vec<Json> {
     events
 }
 
+/// The backends `Runtime::open_backend` has in this build.
+fn backend_names() -> Vec<&'static str> {
+    if cfg!(feature = "dbsp") {
+        vec!["reference", "dbsp"]
+    } else {
+        vec!["reference"]
+    }
+}
+
+#[test]
+fn backends_are_chosen_by_name() {
+    let program = program(SOURCE);
+    for name in backend_names() {
+        Runtime::open_backend(&program, "{}", name).unwrap();
+    }
+    assert!(Runtime::open_backend(&program, "{}", "fast").unwrap_err().contains("unknown backend `fast`"));
+    if !cfg!(feature = "dbsp") {
+        let error = Runtime::open_backend(&program, "{}", "dbsp").unwrap_err();
+        assert!(error.contains("no dbsp backend"), "{error}");
+    }
+}
+
 #[test]
 fn sessions_agree_with_decide_on_the_full_history() {
+    for name in backend_names() {
+        sessions_agree(name);
+    }
+}
+
+fn sessions_agree(backend: &str) {
     let program = program(SOURCE);
-    let mut runtime = Runtime::open(&program, r#"{"limit": 150}"#).unwrap();
+    let mut runtime = Runtime::open_backend(&program, r#"{"limit": 150}"#, backend).unwrap();
     let mut histories: std::collections::BTreeMap<String, Vec<Json>> = Default::default();
     let mut decided = 0;
     for event in stream() {
@@ -174,6 +215,18 @@ fn batch_reports_count_outcomes() {
     .collect();
     trace.insert(2, String::new()); // blank lines are skipped
     let text = trace.join("\n");
+
+    // Every backend gives the same report.
+    let reports: Vec<String> = backend_names()
+        .into_iter()
+        .map(|name| {
+            let mut runtime = Runtime::open_backend(&program(SOURCE), "{}", name).unwrap();
+            let mut report = TraceReport::new(1);
+            runtime.replay("t.jsonl", text.as_bytes(), &mut report).unwrap();
+            report.to_json()
+        })
+        .collect();
+    assert!(reports.iter().all(|r| *r == reports[0]));
 
     let mut runtime = Runtime::open(&program(SOURCE), "{}").unwrap();
     let mut report = TraceReport::new(1);
