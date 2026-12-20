@@ -14,8 +14,10 @@
 //! optimizer and the incremental and physical planners read.
 
 pub(crate) mod eval;
+pub(crate) mod draft;
 pub(crate) mod ext;
 pub(crate) mod infer;
+pub(crate) mod io;
 pub(crate) mod ir;
 pub(crate) mod plan;
 pub(crate) mod tools;

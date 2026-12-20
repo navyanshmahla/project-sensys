@@ -61,6 +61,9 @@ impl FindingKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceRef {
     pub policy: String,
+    /// The file, when the front end knows it (Python call sites).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     pub line: usize,
     pub column: usize,
     pub text: String,
@@ -112,7 +115,8 @@ impl CheckReport {
             out.push('\n');
             for s in &f.sources {
                 let who = if s.policy.is_empty() { String::new() } else { format!("{}: ", s.policy) };
-                out.push_str(&format!("{indent}  --> {}:{} {who}{}\n", s.line, s.column, s.text));
+                let file = s.file.as_ref().map_or(String::new(), |f| format!("{f}:"));
+                out.push_str(&format!("{indent}  --> {file}{}:{} {who}{}\n", s.line, s.column, s.text));
             }
         }
         if self.findings.is_empty() {

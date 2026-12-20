@@ -1,8 +1,7 @@
 pub mod ast;
 mod core;
-mod lower_core;
+pub(crate) mod lower_core;
 mod parser;
-pub(crate) mod query;
 mod semantic;
 
 pub(crate) use self::core::{compile_sensys_core, compile_sensys_core_diagnostics};

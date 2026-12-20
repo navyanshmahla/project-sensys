@@ -3,6 +3,7 @@
 //! `.sensys` compiles to core IR (`Compiled`), the canonical program. The
 //! planner, optimizer and physical plans are internal and rebuilt from it.
 
+pub mod api;
 pub mod artifact;
 pub mod check;
 mod compiled;

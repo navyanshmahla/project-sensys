@@ -1,21 +1,18 @@
-//! `.sensys` to core IR: parse, validate, lower (`lower_core.rs`), then
-//! `validate_schema`.
+//! `.sensys` to core IR: parse, validate, then lower (`lower_core.rs`), which
+//! finishes a draft program (`core_ir::draft`).
 
 use super::lower_core::lower_core;
 use super::{parse_sensys, parse_sensys_all, validate_sensys, validate_sensys_all, CompileError};
-use super::{LowerError, LoweringContext};
+use super::LoweringContext;
 use crate::core_ir::ir::CoreProgram;
-use crate::core_ir::validate::validate_schema;
-use crate::core_ir::Registry;
 use crate::diagnostic::Diagnostic;
-use crate::span::SourceSpan;
 
 pub(crate) fn compile_sensys_core(
     source: &str,
     ctx: LoweringContext,
 ) -> Result<CoreProgram, CompileError> {
     let validated = validate_sensys(parse_sensys(source)?)?;
-    Ok(checked(lower_core(&validated, ctx, source)?)?)
+    Ok(lower_core(&validated, ctx, source)?)
 }
 
 /// Like `compile_sensys_core`, reporting every error found.
@@ -28,30 +25,7 @@ pub(crate) fn compile_sensys_core_diagnostics(
     let validated = validate_sensys_all(ast)
         .map_err(|e| e.into_iter().map(Diagnostic::from).collect::<Vec<_>>())?;
     lower_core(&validated, ctx, source)
-        .and_then(checked)
         .map_err(|e| vec![Diagnostic::from(e)])
-}
-
-/// Lowering bugs surface as an internal error, never as an invalid program.
-fn checked(program: CoreProgram) -> Result<CoreProgram, LowerError> {
-    match validate_schema(&program, &Registry::builtin()) {
-        Ok(()) => Ok(program),
-        Err(errors) => {
-            let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
-            Err(LowerError {
-                message: format!(
-                    "internal error: lowered program is invalid: {}",
-                    errors.join("; ")
-                ),
-                span: SourceSpan {
-                    line: 1,
-                    column: 1,
-                    start: 0,
-                    end: 0,
-                },
-            })
-        }
-    }
 }
 
 #[cfg(test)]

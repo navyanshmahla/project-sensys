@@ -11,12 +11,30 @@
 //! Aggregates inside query expressions are written as calls to placeholder
 //! names (`aggregate`), so expressions compare structurally (group keys,
 //! repeated aggregates); planning replaces them with slots.
+//!
+//! Queries are also JSON, for front ends that send drafts (`core_ir::draft`):
+//!
+//! ```json
+//! { "mode": "scalar",
+//!   "value": { "kind": "call", "function": "@sum", "args": [<expr>] },
+//!   "from": { "source": { "source": "tool", "tool": "pay", "status": "completed" },
+//!             "alias": "p", "window": { "window": "within_steps", "steps": 10 } },
+//!   "joins": [{ "relation": <relation>, "on": <expr> }],
+//!   "filters": [<expr>], "window": <window>, "group_by": [<expr>],
+//!   "having": <expr>, "order_by": [{ "expr": <expr>, "direction": "desc" }] }
+//! ```
+//!
+//! `mode` is `scalar`, `latest`, `first`, `all` or `distinct`. A let source
+//! is `{ "source": "let", "name": "rows" }`. Everything after `from` may be
+//! left out.
 
 use crate::core_ir::ir::NodeId;
 use crate::core_ir::ir::*;
 use crate::core_ir::tools::{tool_scan, ToolStatus};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum SelectMode {
     /// One value: a global aggregate.
     Scalar,
@@ -29,7 +47,8 @@ pub(crate) enum SelectMode {
     Distinct,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
 pub(crate) enum Source {
     Tool {
         tool: String,
@@ -41,37 +60,48 @@ pub(crate) enum Source {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Relation {
     pub source: Source,
     pub alias: String,
     /// Overrides the query's window for this tool stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<Window>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Join {
     pub relation: Relation,
     pub on: CoreExpr,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct OrderKey {
     pub expr: CoreExpr,
     pub direction: OrderDirectionIr,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Query {
     pub mode: SelectMode,
     pub value: CoreExpr,
     pub from: Relation,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joins: Vec<Join>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<CoreExpr>,
     /// The default window of every tool stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<Window>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub group_by: Vec<CoreExpr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub having: Option<CoreExpr>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order_by: Vec<OrderKey>,
 }
 

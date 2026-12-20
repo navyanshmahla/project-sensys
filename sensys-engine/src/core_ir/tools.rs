@@ -23,7 +23,8 @@ pub(crate) const PROPOSED: &str = "tool_proposed";
 pub(crate) const COMPLETED: &str = "tool_completed";
 pub(crate) const FAILED: &str = "tool_failed";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ToolStatus {
     Proposed,
     Completed,

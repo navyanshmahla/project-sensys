@@ -238,6 +238,7 @@ fn sweep(program: &CoreProgram, seed: u64, cases: usize) -> BTreeMap<String, usi
     let pool = pool(program);
     let tools = declared_tools(&program.event_kinds).expect("a tool program");
     let env_fields = program.environment.clone();
+    let artifact = super::api::artifact(program);
     let mut rng = Lcg(seed);
     for _ in 0..cases {
         let len = rng.next() % 10;
@@ -270,6 +271,8 @@ fn sweep(program: &CoreProgram, seed: u64, cases: usize) -> BTreeMap<String, usi
             history,
             environment,
         };
+        let decoded = super::api::api_agrees(&artifact, program, &input);
+        *seen.entry(format!("api {}", if decoded { "decoded" } else { "rejected" })).or_default() += 1;
         let result = evaluate_core(program, &input);
         assert_eq!(evaluate_plan(&logical(program), &input), result);
         for p in result.policies {
@@ -281,6 +284,12 @@ fn sweep(program: &CoreProgram, seed: u64, cases: usize) -> BTreeMap<String, usi
 
 /// The sweep must reach every outcome, or parity on it means little.
 fn assert_covers(seen: &BTreeMap<String, usize>, outcomes: &[&str]) {
+    let count = |k: &str| seen.get(k).copied().unwrap_or(0);
+    // The rest carry wrongly typed values on purpose, which JSON input rejects.
+    assert!(
+        count("api decoded") * 4 > count("api decoded") + count("api rejected"),
+        "too few random inputs decode through the API: {seen:?}"
+    );
     for outcome in outcomes {
         assert!(
             seen.get(*outcome).copied().unwrap_or(0) > 0,

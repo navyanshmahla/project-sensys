@@ -6,7 +6,7 @@ use crate::core_ir::plan::to_logical;
 use crate::core_ir::tests::oracle::{evaluate_core, evaluate_core_let};
 use crate::core_ir::tools::{tool_event_kinds, tool_trigger, ToolStatus};
 use crate::core_ir::{validate, CoreProgram, Registry};
-use crate::frontend::query::{plan_query, Join, OrderKey, Query, Relation, SelectMode, Source};
+use crate::core_ir::draft::query::{plan_query, Join, OrderKey, Query, Relation, SelectMode, Source};
 use crate::logical_plan::ir::*;
 use proptest::prelude::*;
 
@@ -72,7 +72,7 @@ fn aggregate(function: AggregateIr, argument: Option<CoreExpr>) -> CoreExpr {
         AggregateIr::Min => "min",
         AggregateIr::Max => "max",
     };
-    crate::frontend::query::aggregate(name, argument)
+    crate::core_ir::draft::query::aggregate(name, argument)
 }
 fn record(fields: Vec<(&str, CoreExpr)>) -> CoreExpr {
     CoreExpr::Record {

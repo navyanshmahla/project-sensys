@@ -13,6 +13,7 @@ pub(crate) struct Sources<'a> {
 fn source_ref(policy: &str, origin: &Origin, prefix: &str) -> SourceRef {
     SourceRef {
         policy: policy.into(),
+        file: origin.file.clone(),
         line: origin.line,
         column: origin.column,
         text: format!("{prefix}{}", origin.text),

@@ -1,24 +1,23 @@
 //! A validated `.sensys` program to core IR.
 //!
-//! Policies become rules on `tool_proposed`, emitting to the `decision`
-//! output. A `LET` query becomes a `query::Query`, planned into operator
-//! nodes. Source origins come from AST spans.
+//! Policies become draft rules on `tool_proposed`, emitting to the
+//! `decision` output; each `LET` becomes a named `query::Query`.
+//! `core_ir::draft::finish` then plans, types and checks the program, as it
+//! does for every front end. Source origins come from AST spans.
 //!
 //! `semantic.rs` has already resolved names and types; the checks here are
 //! the query shapes it leaves to lowering.
 
 use super::ast::*;
-use super::query::{
-    aggregate, collect_aggregates, plan_query, Join, OrderKey, Query, Relation, SelectMode, Source,
+use crate::core_ir::draft::query::{
+    aggregate, collect_aggregates, Join, OrderKey, Query, Relation, SelectMode, Source,
 };
+use crate::core_ir::draft::{finish, DraftProgram, DraftRule, NamedQuery};
 use super::semantic::{SemanticModel, ValidatedProgram};
 use crate::core_ir::ext::output::decision as decision_output;
 use crate::core_ir::ext::Registry;
-use crate::core_ir::infer;
-use crate::core_ir::ir::NodeId;
 use crate::core_ir::ir::*;
 use crate::core_ir::tools::{tool_event_kinds, tool_trigger, ToolStatus};
-use crate::core_ir::validate::used_extensions;
 use crate::logical_plan::ir::{PathRootIr, RuntimeDefaultsIr, ToolSchemaIr};
 use crate::span::{excerpt, SourceSpan};
 use num_bigint::BigInt;
@@ -53,6 +52,39 @@ pub(crate) fn lower_core(
     ctx: LoweringContext,
     source: &str,
 ) -> Result<CoreProgram, LowerError> {
+    let draft = lower_draft(validated, ctx, source)?;
+    let ast = &validated.ast;
+    finish(draft, &Registry::builtin()).map_err(|errors| {
+        let e = &errors[0];
+        // A query shape the semantic check leaves to planning.
+        let query = ast
+            .policies
+            .iter()
+            .filter(|p| Some(&p.id) == e.rule.as_ref())
+            .flat_map(|p| &p.bindings)
+            .find(|b| Some(&b.name) == e.query.as_ref());
+        match query {
+            Some(binding) => LowerError {
+                message: e.message.clone(),
+                span: binding.query.span,
+            },
+            None => {
+                let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
+                LowerError {
+                    message: format!("internal error: lowered program is invalid: {}", errors.join("; ")),
+                    span: SourceSpan { line: 1, column: 1, start: 0, end: 0 },
+                }
+            }
+        }
+    })
+}
+
+/// The draft a `.sensys` program lowers to, before planning.
+pub(crate) fn lower_draft(
+    validated: &ValidatedProgram,
+    ctx: LoweringContext,
+    source: &str,
+) -> Result<DraftProgram, LowerError> {
     let ValidatedProgram { ast, model } = validated;
     let runtime = ast
         .runtime
@@ -91,16 +123,12 @@ pub(crate) fn lower_core(
                 model,
                 source,
                 policy: p,
-                event_kinds: &event_kinds,
-                environment: &environment,
-                nodes: Vec::new(),
-                lets: Vec::new(),
             }
             .rule(&runtime)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let literal = |d| LiteralIr::String(decision_output::value(d).into());
-    let mut program = CoreProgram {
+    let draft = DraftProgram {
         version: CORE_IR_VERSION,
         id: ctx.policy_bundle_id,
         label: ctx.version,
@@ -122,10 +150,8 @@ pub(crate) fn lower_core(
             max_lateness: runtime.max_lateness.clone(),
             malformed: BTreeMap::from([(DECISION.into(), literal(runtime.malformed_event))]),
         },
-        requires: Vec::new(),
     };
-    program.requires = used_extensions(&program, &Registry::builtin());
-    Ok(program)
+    Ok(draft)
 }
 
 fn origin(source: &str, span: SourceSpan) -> Origin {
@@ -137,27 +163,16 @@ fn origin(source: &str, span: SourceSpan) -> Origin {
     }
 }
 
-/// Lowers one policy; nodes are numbered in push order.
+/// Lowers one policy to a draft rule.
 struct Lowerer<'a> {
     model: &'a SemanticModel,
     source: &'a str,
     policy: &'a PolicyAst,
-    event_kinds: &'a [EventKindDecl],
-    environment: &'a [FieldSchemaIr],
-    nodes: Vec<Node>,
-    /// Lets lowered so far, with their types.
-    lets: Vec<Let>,
 }
 
 impl Lowerer<'_> {
-    fn error(&self, message: impl Into<String>, span: SourceSpan) -> LowerError {
-        LowerError {
-            message: message.into(),
-            span,
-        }
-    }
 
-    fn rule(mut self, runtime: &RuntimeDefaultsIr) -> Result<Rule, LowerError> {
+    fn rule(self, runtime: &RuntimeDefaultsIr) -> Result<DraftRule, LowerError> {
         let p = self.policy;
         let filters = p
             .trigger
@@ -165,31 +180,16 @@ impl Lowerer<'_> {
             .iter()
             .map(|e| self.plain(e))
             .collect::<Result<_, _>>()?;
-        let trigger = tool_trigger(&p.trigger.tool, filters);
-        let registry = Registry::builtin();
-        let ctx = infer::Context {
-            event_kinds: self.event_kinds,
-            environment: self.environment,
-            registry: &registry,
-        };
-        for binding in &p.bindings {
-            let root = self.query(&binding.query)?;
-            let result_type = infer::let_type(&ctx, &trigger, &self.lets, &self.nodes, root);
-            #[cfg(test)]
-            if let Some(ty) = self.model.binding_types.get(&(p.id.clone(), binding.name.clone())) {
-                let expected = lower_semantic_type(ty);
-                assert!(
-                    tests::same_type(&result_type, &expected, ""),
-                    "let `{}`: inferred {result_type:?}\nsemantic {expected:?}",
-                    binding.name
-                );
-            }
-            self.lets.push(Let {
-                name: binding.name.clone(),
-                root,
-                result_type,
-            });
-        }
+        let queries = p
+            .bindings
+            .iter()
+            .map(|b| {
+                Ok(NamedQuery {
+                    name: b.name.clone(),
+                    query: self.query(&b.query)?,
+                })
+            })
+            .collect::<Result<_, LowerError>>()?;
         let check = p
             .requirements
             .iter()
@@ -218,12 +218,11 @@ impl Lowerer<'_> {
             pass: Some(origin(self.source, effects.on_pass_span)),
             fail: Some(origin(self.source, effects.on_fail_span)),
         };
-        Ok(Rule {
+        Ok(DraftRule {
             id: p.id.clone(),
             description: p.description.clone().unwrap_or_default(),
-            trigger,
-            lets: self.lets,
-            nodes: self.nodes,
+            trigger: tool_trigger(&p.trigger.tool, filters),
+            queries,
             check,
             case: Case {
                 pass: literal(decision(effects.on_pass)),
@@ -246,8 +245,8 @@ impl Lowerer<'_> {
         })
     }
 
-    fn query(&mut self, q: &QueryAst) -> Result<NodeId, LowerError> {
-        let query = Query {
+    fn query(&self, q: &QueryAst) -> Result<Query, LowerError> {
+        Ok(Query {
             mode: match q.select.mode {
                 SelectModeAst::Scalar => SelectMode::Scalar,
                 SelectModeAst::Latest => SelectMode::Latest,
@@ -292,8 +291,7 @@ impl Lowerer<'_> {
                     })
                 })
                 .collect::<Result<_, LowerError>>()?,
-        };
-        plan_query(&query, &self.lets, &mut self.nodes).map_err(|m| self.error(m, q.span))
+        })
     }
 
     fn relation(&self, r: &RelationAst) -> Result<Relation, LowerError> {
@@ -571,36 +569,6 @@ fn lower_type(t: &TypeAst, model: &SemanticModel) -> Result<TypeIr, LowerError> 
         },
     })
 }
-#[cfg(test)]
-fn lower_semantic_type(t: &super::semantic::SemanticType) -> TypeIr {
-    use super::semantic::SemanticType;
-    match t {
-        SemanticType::String => TypeIr::String,
-        SemanticType::Number => TypeIr::Number,
-        SemanticType::Boolean => TypeIr::Boolean,
-        SemanticType::Timestamp => TypeIr::Timestamp,
-        SemanticType::Duration => TypeIr::Duration,
-        SemanticType::Null => TypeIr::Null,
-        SemanticType::Any => TypeIr::Any,
-        SemanticType::Optional(x) => TypeIr::Optional {
-            inner: Box::new(lower_semantic_type(x)),
-        },
-        SemanticType::Array(x) => TypeIr::Array {
-            items: Box::new(lower_semantic_type(x)),
-        },
-        SemanticType::Object(fields) => TypeIr::Object {
-            fields: fields
-                .iter()
-                .map(|(n, t)| FieldSchemaIr {
-                    name: n.clone(),
-                    ty: lower_semantic_type(t),
-                    optional: matches!(t, SemanticType::Optional(_)),
-                    default: None,
-                })
-                .collect(),
-        },
-    }
-}
 fn lower_runtime(r: &RuntimeDeclAst) -> Result<RuntimeDefaultsIr, LowerError> {
     Ok(RuntimeDefaultsIr {
         unmatched_tool: decision(r.unmatched_tool),
@@ -647,33 +615,5 @@ fn binary(o: BinaryOpAst) -> BinaryOpIr {
         BinaryOpAst::Or => BinaryOpIr::Or,
         BinaryOpAst::In => BinaryOpIr::In,
         BinaryOpAst::NotIn => BinaryOpIr::NotIn,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::core_ir::ir::TypeIr;
-
-    /// Inferred and semantic let types agree, apart from what the core tool
-    /// rows say more precisely: they also have `tool` and `status`, and
-    /// `metadata.agent_id`/`run_id` are optional. Field order is not
-    /// compared.
-    pub(super) fn same_type(inferred: &TypeIr, semantic: &TypeIr, field: &str) -> bool {
-        let loose = matches!(field, "agent_id" | "run_id");
-        match (inferred, semantic) {
-            (TypeIr::Optional { inner }, other) if loose && !matches!(other, TypeIr::Optional { .. }) => {
-                same_type(inner, other, field)
-            }
-            (TypeIr::Optional { inner: a }, TypeIr::Optional { inner: b }) => same_type(a, b, field),
-            (TypeIr::Array { items: a }, TypeIr::Array { items: b }) => same_type(a, b, field),
-            (TypeIr::Object { fields: a }, TypeIr::Object { fields: b }) => {
-                let row = b.iter().any(|f| f.name == "tool_call_id");
-                a.iter().all(|f| {
-                    b.iter().any(|g| g.name == f.name && same_type(&f.ty, &g.ty, &f.name))
-                        || (row && matches!(f.name.as_str(), "tool" | "status"))
-                }) && b.iter().all(|g| a.iter().any(|f| f.name == g.name))
-            }
-            (a, b) => a == b,
-        }
     }
 }
