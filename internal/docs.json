@@ -22,6 +22,7 @@
               "docs/sensys-examples",
               "docs/core-ir",
               "docs/python-sdk",
+              "docs/context-policies",
               "docs/runtime",
               "docs/testing/strategy",
               "docs/testing/mutation-testing",

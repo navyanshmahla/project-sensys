@@ -28,8 +28,9 @@ internal/docs/sensys-examples.mdx
 
 Design rules:
 
-- SenSys enforces tool-call policies only. Do not add NL semantic policy
-  enforcement.
+- SenSys decides tool calls, returned results and messages. No model runs
+  inside the engine. A model's judgment reaches a policy only as a stored
+  fact on an event (`judgments`); see `internal/docs/context-policies.mdx`.
 - Core IR (`sensys-engine/src/core_ir/`, `internal/docs/core-ir.mdx`) is the
   canonical artifact. What a runtime backend builds from it is internal and
   is always rebuilt from core IR.

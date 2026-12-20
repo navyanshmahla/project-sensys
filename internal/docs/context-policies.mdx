@@ -1,0 +1,233 @@
+---
+title: "Context policies"
+description: "Policies that depend on what is in the model's context: marks, the context and session views, deciding results and messages, reasons, and the contract with whoever runs a model."
+---
+
+# Context policies
+
+A tool-call policy asks "what calls happened". A context policy asks "what
+has the model seen". With that, a policy can control three things:
+
+1. **Tool calls.** May this call run, given what is in the context.
+2. **Further data access.** May this returned result enter the context.
+3. **What the agent says.** May this message be delivered.
+
+These are written in Python only. `.sensys` files keep working and cannot
+express them.
+
+```python
+import sensys as s
+
+p     = s.Program("support")
+read  = p.tool("read_file",  args={"path": s.String}, result={"text": s.String})
+fetch = p.tool("web_fetch",  args={"url": s.String},  result={"body": s.String})
+send  = p.tool("send_email", args={"to": s.String, "body": s.String})
+shell = p.tool("run_shell",  args={"cmd": s.String})
+msgs  = p.messages()
+
+secret    = p.mark("secret", regex=r"sk-[A-Za-z0-9]{20,}")
+untrusted = p.mark("untrusted", tools=[fetch])
+pricing   = p.mark("internal_pricing", ask="Does this contain internal pricing?", min_score=0.9)
+
+# 1. Tool calls
+p.policy("no_shell_after_web", on=shell,
+         require=~s.session.has(untrusted), on_pass=s.ALLOW, on_fail=s.BLOCK)
+p.policy("no_key_in_email", on=send,
+         require=~s.event.has(secret), on_pass=s.ALLOW, on_fail=s.BLOCK)
+# 2. Further data access
+p.policy("no_secret_files", on=read.result,
+         require=~s.event.has(secret), on_pass=s.ALLOW, on_fail=s.BLOCK)
+# 3. What the agent says
+p.policy("no_pricing_talk", on=msgs.by("agent"),
+         require=~(s.event.has(pricing) | s.context.has(pricing)),
+         on_pass=s.ALLOW, on_fail=s.BLOCK)
+```
+
+## Marks
+
+A **mark** is a named yes/no fact about one piece of content. It can mean
+anything a policy author needs: a secret, untrusted input, pricing, a
+customer's data.
+
+```python
+p.mark(name, tools=[...], regex="...", ask="...", min_score=0.9)
+```
+
+| Source | The mark holds when | Who checks |
+|---|---|---|
+| `tools=[fetch]` | the item is a call or result of one of these tools | the engine |
+| `regex="..."` | the content matches the pattern | the engine |
+| `ask="..."` | a model answered yes to the question, with at least `min_score` if given | a model, outside the engine |
+
+A mark with several sources holds when any of them does.
+
+The **content** of an item depends on what it is:
+
+| Item | Content |
+|---|---|
+| a proposed call | its `args` |
+| a returned result | its `result` |
+| a message | its `text` |
+
+A regex runs over the content as text. A record is written as JSON with
+sorted keys, so the pattern sees every field. Patterns use the Rust `regex`
+syntax: no backreferences or lookaround, and matching takes linear time. A
+bad pattern is a compile error.
+
+## Where to look
+
+| Expression | Looks at |
+|---|---|
+| `s.event.has(mark)` | the event being decided |
+| `s.context.has(mark)` | the results and messages in the model's context now |
+| `s.session.has(mark)` | every result and message this session, minus withheld results |
+
+- **`s.context`** needs the caller to say what is in the context. The decided
+  event carries `context`: the ids of the results (`tool_call_id`) and
+  messages (`id`) the model can see. An item dropped by compaction is simply
+  not listed. An event without `context` makes the policy MISSING.
+- **`s.session`** never forgets. Use it for facts that should stick, such as
+  "untrusted content was read".
+
+There is no default view. A policy says which one it means.
+
+## What a policy decides
+
+`policy(on=...)` says what is decided:
+
+| `on` | Decided event | BLOCK means |
+|---|---|---|
+| a tool, or a list of tools | a proposed call | the call does not run |
+| `p.calls` | any tool's proposed call | the call does not run |
+| `tool.result`, or a list of them | a returned result | the model does not see it |
+| `p.results` | any tool's returned result | the model does not see it |
+| `p.messages()` or `.by("agent")` | a message | it is not delivered |
+
+Results and messages reuse the decision values (ALLOW, WARN,
+REQUIRE_HUMAN_APPROVAL, BLOCK). When no policy applies to one, it is allowed:
+set `p.runtime(unmatched_result=, unmatched_message=)` to change that. A
+proposed call with no policy still takes `unmatched_tool` (BLOCK unless set).
+
+A blocked result is appended with `withheld=True`. The call happened and
+stays in the history, so counts and cooldowns still see it. The session view
+skips it, because the model never saw it.
+
+```python
+result = s.tool_event("read_file", status="completed", step=3, timestamp=t,
+                      tool_call_id="c3", args={...}, result={...})
+if session.decide(result).decision == s.BLOCK:
+    result["withheld"] = True
+session.append(result)
+```
+
+Messages are events too:
+
+```python
+session.append(s.message_event("what is our floor price?", sender="user", step=4, timestamp=t, id="m4"))
+reply = s.message_event("...", sender="agent", step=5, timestamp=t, id="m5",
+                        context=["c1", "m4"], judgments={"internal_pricing": (True, 0.96)})
+session.decide(reply)
+```
+
+## Reasons
+
+Every decision says why, in words the engine builds from the program. The
+same decision always reads the same, so the text can go back to the model.
+
+```text
+BLOCK by no_shell_after_web (No shell once untrusted web content was read):
+failed `not session has untrusted`. `untrusted_in_session` found: web_fetch c1.
+```
+
+```python
+decision.reason     # the text
+decision.reasons    # the same as data, one dict per deciding policy
+```
+
+| Field | Meaning |
+|---|---|
+| `rule`, `description` | the deciding policy |
+| `outcome` | `pass`, `fail`, `missing` or `error` |
+| `check` | the check that failed, as an expression |
+| `found` | per query the check reads: up to three items it found (`id`, `kind`, `tool`) |
+| `missing` | the value that had none, for a `missing` outcome (`event.context`) |
+| `at` | the history item being read when a value was missing |
+
+Other forms:
+
+```text
+ALLOW: all 2 policies that apply passed.
+ALLOW: no policy applies to this message.
+BLOCK by no_mail_with_pricing_in_view: `event.context` is missing, and `not context has internal_pricing` needs it.
+BLOCK by no_pricing_talk: `item.judgments.internal_pricing.answer` is missing on message m8, and `…` needs it.
+```
+
+## The contract with a model
+
+The engine runs no model. A mark with `ask=` is a question for a model that
+someone else hosts: a gateway, a sidecar, a batch job. The engine only reads
+the stored answer.
+
+`compiled.judgments` lists every question and the events it must be answered
+on:
+
+```json
+[{"name": "internal_pricing",
+  "question": "Does this contain internal pricing?",
+  "on": [{"kind": "message", "content": "text"},
+         {"kind": "tool_completed", "content": "result"}]}]
+```
+
+An entry has a `tool` when only that tool's events need the answer. The host
+writes each answer on the event it is about, before the event is decided or
+appended:
+
+```json
+{"tool": "read_file", "status": "completed", "tool_call_id": "c7", "...": "...",
+ "judgments": {"internal_pricing": {"answer": true, "score": 0.93}}}
+```
+
+- `answer` is yes or no. `score` is how sure, from 0 to 1. A score outside
+  that range makes the event malformed.
+- From Python: `judgments={"internal_pricing": (True, 0.93)}`, or just `True`
+  for a score of 1.
+- **No answer is not "no".** A policy that reads an answer that is not there
+  comes out MISSING and takes its `on_missing` decision, BLOCK unless set.
+  The reason names the item.
+- An answer is a stored fact. Replaying a trace gives the same decisions
+  without calling the model again.
+
+## How it lowers
+
+A mark has no core IR of its own. The SDK lowers it to ordinary expressions,
+so a backend needs nothing new to run one.
+
+| Python | Core IR |
+|---|---|
+| `mark(tools=[...])` on a row | `row.tool IN [...]` |
+| `mark(regex=...)` on a row | `matches(text(row.<content>), "...")` |
+| `mark(ask=...)` on a row | `row.judgments.<name>.answer == true` (`AND .score >= n`) |
+| `s.session.has(m)` | a query per kind of item, `NOT row.withheld AND <mark>`, then `EXISTS` |
+| `s.context.has(m)` | the same with `row.<id> IN event.context` first |
+| `on=tool.result` | a trigger on `tool_completed` |
+| `on=msgs` | a trigger on `message` |
+
+The queries are named after the mark (`untrusted_in_session`,
+`internal_pricing_in_context_messages`), which is what a reason prints.
+
+A program that declares no mark, no messages and no result policy compiles
+to the same artifact as before: the extra event fields (`withheld`,
+`context`, `judgments`) are added only when a program uses them.
+
+On the DBSP backend a context view is looked up by id, one lookup per listed
+item. A session view reads the kept results, and a regex mark runs again on
+each decision. See [the DBSP backend](/docs/runtime#the-dbsp-backend).
+
+## Not built
+
+- The model, and the gateway that calls it and builds `context`.
+- Redacting part of a result. A result is allowed or withheld whole.
+- Marks that follow data through files, hand-offs to other agents, or
+  across sessions.
+- Streamed messages. A message is decided whole.
+- `.sensys` syntax for any of this.

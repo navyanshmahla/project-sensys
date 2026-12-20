@@ -41,10 +41,11 @@ CoreProgram
   event_kinds      [EventKindDecl { name, fields, key?, variants: [{ key, fields }] }]
   environment      [FieldSchemaIr]            (empty when no ENV)
   agents           [agent_id]
-  outputs          [OutputDecl { name, kind, default }]
+  outputs          [OutputDecl { name, kind, default, defaults? }]
   rules            [Rule]
   runtime          { max_lateness?, malformed: { output: value } }
   requires         [{ kind: output|aggregate|function, name, version }]
+  judgments        [{ name, question }]       (omitted when empty)
 ```
 
 - `FieldSchemaIr` is `{ name, type, optional, default? }`. Types are tagged:
@@ -56,6 +57,12 @@ CoreProgram
 - `requires` lists every extension the program uses, with the version it was
   built for. Validation rejects a program that uses an unlisted extension, or
   lists a version the registry does not have.
+- An output's `defaults` maps an event kind to the value it takes when no
+  rule emits for an event of that kind; other kinds take `default`. It is
+  how a result or a message with no policy is allowed while a tool call with
+  none is blocked. Omitted when empty.
+- `judgments` lists the questions the program asks of a model the engine
+  does not run. See [Messages and outside facts](#messages-and-outside-facts).
 - `max_lateness` is nanoseconds as a decimal string. It is omitted when unset,
   so programs without it keep their hash.
 
@@ -180,6 +187,15 @@ the result. For each output it gives:
 | `defaulted` | no rule emitted, so the output's default applied |
 | `conflict` | the rules that emitted did not all emit the same value |
 
+| `reasons` | for each deciding rule: `rule`, `description`, `outcome`, the failed `check` as written, what its lets `found`, and for a fault the `missing` path and the history item it was reading (`at`) |
+| `message` | the reasons as one text |
+
+The evaluator records what a reason needs while it runs (`failed`, `found`,
+`missing`, `at` on a rule's evaluation). It evaluates nothing extra for
+this, so outcomes do not change, and every backend reports the same. A
+check's text comes from the rule's origins: the source excerpt, or `shown`
+when a front end gives a better wording.
+
 It also carries notes. `unknown_agent` is added when the program lists
 `agents` and the event's `metadata.agent_id` is absent or not listed. A note
 never affects the result.
@@ -199,6 +215,31 @@ variant per declared tool:
 `metadata` has `timestamp`, and optionally `agent_id` and `run_id`.
 `.sensys` policies trigger on `tool_proposed` and emit to one `decision`
 output.
+
+A field every variant declares (`args`, `result`) can be read on a row that
+is not narrowed to one tool. Its type is the shared one, or `any`.
+
+## Messages and outside facts
+
+These are added to a program only when it asks for them (`api::event_kinds`),
+so other programs keep their bytes. The Python SDK asks when a program uses
+[context policies](/docs/context-policies).
+
+| Addition | Where | Meaning |
+|---|---|---|
+| kind `message` | `core_ir/messages.rs` | `id`, `step`, `from`, `to?`, `text`, `metadata` |
+| `withheld: boolean` | `tool_completed`, default false | the call happened; the model did not see the result |
+| `context: [string]?` | proposed, completed, message | ids of the items in the model's context |
+| `judgments: { name?: { answer, score } }?` | every kind | a model's stored answers about this event |
+
+- Any kind can be decided, not only `tool_proposed`. A rule runs when its
+  trigger's kind is the event's kind. Proposals are still never appended.
+- `judgments` and `context` are ordinary fields. An absent one is MISSING,
+  so a rule that reads it takes its `missing` case. That is the whole
+  fail-closed rule.
+- Admission refuses a `score` outside 0 to 1.
+- `core_ir/judgments.rs` walks the rules for `<event or row>.judgments.<name>`
+  and reports, per question, the kinds and tools it must be answered on.
 
 ## Draft programs
 
@@ -249,7 +290,11 @@ registered in `Registry::builtin`:
   most severe value emitted wins.
 - `AggregateFn`: a function over the rows of a group. The built-ins are
   `count`, `sum`, `min` and `max`.
-- `ScalarFn`: a pure function with a fixed arity, called through `call`.
+- `ScalarFn`: a pure function with a fixed arity, called through `call`. Its
+  optional `check` validates the arguments at compile time. The built-ins
+  are `len`, `matches(text, pattern)` (a literal pattern, Rust `regex`
+  syntax) and `text(value)` (a string as is, anything else as JSON with
+  sorted keys).
 
 The validator, evaluator and checker only call these traits. Nothing outside
 an extension's file matches on its name. Methods a backend may use for speed

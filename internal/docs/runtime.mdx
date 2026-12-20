@@ -5,8 +5,9 @@ description: "Sessions, decisions with explanations, malformed events, and batch
 
 # Runtime
 
-The runtime loads a compiled program and decides tool calls against each
-session's history. It lives in `sensys-engine/src/runtime/`.
+The runtime loads a compiled program and decides events against each
+session's history: proposed tool calls, and for programs with
+[context policies](/docs/context-policies), returned results and messages. It lives in `sensys-engine/src/runtime/`.
 
 A decision is defined by the reference evaluator (see
 [Core IR](/docs/core-ir#semantics)). The runtime adds the session: it keeps
@@ -60,7 +61,11 @@ decide the next.
         "deciding": ["cap"],
         "overridden": ["gate"],
         "defaulted": false,
-        "conflict": true
+        "conflict": true,
+        "reasons": [
+          { "rule": "cap", "outcome": "fail", "check": "spent + event.args.amount <= env.limit" }
+        ],
+        "message": "BLOCK by cap: failed `spent + event.args.amount <= env.limit`."
       }
     },
     "notes": []
@@ -74,6 +79,10 @@ decide the next.
 - `conflict` is true when the policies that applied did not agree. The
   result is still the most severe decision; the flag only makes the
   disagreement visible.
+- `reasons` says why, per deciding policy: the check that failed, the items
+  its queries found, and for a missing value which one and on which item.
+  `message` is the same as text, fit to hand back to the agent. See
+  [Reasons](/docs/context-policies#reasons).
 - `malformed` lists why the event was refused, for example
   `{"reason": "step_not_increasing", "last": 4, "step": 4, "message": "…"}`.
 - `notes` holds remarks that never change the result. `unknown_agent` is
@@ -101,8 +110,12 @@ test over past runs.
 sensys eval policy.sensys traces/*.jsonl [--env env.json] [--format text|json] [--max-examples n] [--backend reference|dbsp]
 ```
 
-The first argument is `.sensys` source or a compiled artifact. A trace is
-JSON Lines: one tool event per line, in the order it was recorded.
+The first argument is `.sensys` source or a compiled artifact (`sensys
+check` and `sensys explain-plan` take either too). A trace is JSON Lines:
+one event per line, in the order it was recorded. A proposed call is
+decided. Anything else is appended, and decided first when the program has a
+policy for events of its kind. A message is
+`{"kind": "message", "id", "step", "timestamp", "from", "text"}`.
 
 ```json
 {"tool":"pay","step":1,"timestamp":1,"tool_call_id":"a1","run_id":"a","args":{"user":"u","amount":60}}
@@ -170,6 +183,9 @@ LET spent = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p
   WHERE p.args.user == event.args.user        -- filed by args.user
 ```
 
+- `row.field IN <a list from the event>` works the same, with one lookup
+  per item. It is how a context view reads only the items the event's
+  `context` lists. When the event has no list, every row is read.
 - Only the first condition counts. `AND` stops at a false left side, so a
   row with a different key is plainly not a match. A later condition could
   be hiding a fault in an earlier one.

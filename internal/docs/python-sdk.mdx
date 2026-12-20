@@ -100,6 +100,7 @@ compile to the same IR and give the same decisions as the `.sensys` source.
 | `p.agents("a", "b")` | `AGENTS` |
 | `p.runtime(unmatched_tool=, malformed_event=, missing_value=, evaluation_error=, max_lateness=)` | `RUNTIME` |
 | `p.policy(id, on=tool, where=, lets={}, require=, on_pass=, on_fail=, on_missing=, on_error=, description=)` | `POLICY` |
+| `p.mark(...)`, `p.messages()`, `on=tool.result`, `s.context`, `s.session` | none: see [Context policies](/docs/context-policies) |
 
 `where` and `require` take one expression or a list. Decisions are `s.ALLOW`,
 `s.WARN`, `s.REQUIRE_HUMAN_APPROVAL` and `s.BLOCK`. As in `.sensys`, runtime
@@ -129,6 +130,8 @@ the environment. Attribute access reads fields (`s.event.args.amount`).
 | `s.count()`, `s.sum(x)`, `s.min(x)`, `s.max(x)` | `COUNT()`, `SUM(x)`, ... |
 | `s.duration("15m")` or a `timedelta` | `15m` |
 | `s.percent(10)` | `10%` |
+| `x.matches(r"^sk-")` | none: `x` (a string) matches a regex, Rust `regex` syntax |
+| `s.text(x)` | none: any value as text (a string as is, else JSON with sorted keys) |
 
 <Warning>
 Python's `and`, `or`, `not`, `in` and chained comparisons (`1 < x < 5`) cannot
@@ -239,6 +242,8 @@ print(report)                     # the text report
 report["rules"][0]["fail"]        # it is also a dict
 ```
 
+- `decision.reason` says why in words, and `decision.reasons` is the same as
+  data. See [Reasons](/docs/context-policies#reasons).
 - `decide` stores nothing. `append` adds a completed or failed call to the
   session's history, and raises `SensysError` if the event cannot follow it.
 - `compiled.session(id, env=)` is a shortcut for a runtime with one session.
