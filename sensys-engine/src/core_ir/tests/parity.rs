@@ -24,9 +24,29 @@ pub(crate) fn translated(program: &CompiledPolicyProgramIr, registry: &Registry)
 pub(crate) fn assert_parity(program: &CompiledPolicyProgramIr, input: &Input) {
     let registry = Registry::builtin();
     let core = translated(program, &registry);
+    assert_plans_match(program, &core);
     let old = evaluate_ir(program, input);
     let new = evaluate(&core, &registry, &translate_input(input));
     compare(&old, &new);
+}
+
+/// The planners see the same logical plan from the core program as from
+/// PolicyIR. The two runtime defaults the core IR folds into each rule's
+/// case, and an empty versus absent environment, are normalised.
+pub(crate) fn assert_plans_match(program: &CompiledPolicyProgramIr, core: &CoreProgram) {
+    let mut expected = crate::logical_plan::planner::build_logical_plan(program).unwrap();
+    expected.runtime.missing_value = crate::policy_ir::DecisionIr::Block;
+    expected.runtime.evaluation_error = crate::policy_ir::DecisionIr::Block;
+    if expected
+        .catalog
+        .environment
+        .as_ref()
+        .is_some_and(|e| e.fields.is_empty())
+    {
+        expected.catalog.environment = None;
+    }
+    let actual = crate::core_ir::plan::to_logical(core).expect("core program is plannable");
+    assert_eq!(actual, expected, "logical plan from core IR");
 }
 
 /// One let forced on its own, as `evaluate_ir_binding` does.
