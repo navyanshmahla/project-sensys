@@ -31,6 +31,13 @@ impl Compiled {
         compile_sensys_core_diagnostics(source, context).map(Self)
     }
 
+    /// A program from its JSON artifact, as the Python SDK writes it
+    /// (`Compiled.to_json()`), checked again. The error is JSON
+    /// (`[{code, message}]`).
+    pub fn from_artifact(text: &str) -> Result<Self, String> {
+        crate::api::load(text).map(Self)
+    }
+
     /// Compile-time warnings, with source excerpts.
     pub fn check(&self) -> CheckReport {
         crate::check::check_core(&self.0, &Registry::builtin())
@@ -50,9 +57,6 @@ impl Compiled {
         Artifact { format: CORE_FORMAT, program: &self.0 }
     }
 
-    /// How the incremental backend runs each query: the rows it keeps, how
-    /// a decision finds them, and what it answers from running totals.
-    /// Plain text for people; the wording is not stable.
     /// The questions the program asks of a model the engine does not run,
     /// and the events each must be answered on, as JSON:
     /// `[{name, question, on: [{kind, tool?, content}]}]`.
@@ -60,6 +64,9 @@ impl Compiled {
         serde_json::to_string(&crate::core_ir::judgments::demands(&self.0)).expect("demands serialize")
     }
 
+    /// How the incremental backend runs each query: the rows it keeps, how
+    /// a decision finds them, and what it answers from running totals.
+    /// Plain text for people; the wording is not stable.
     pub fn explain_plan(&self) -> String {
         crate::runtime::dbsp::compile::explain(&self.0, &Registry::builtin())
     }

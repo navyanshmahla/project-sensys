@@ -62,6 +62,13 @@ pub(crate) struct Reason {
     /// The history events found by the lets that check reads.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub found: BTreeMap<String, Vec<Found>>,
+    /// The history event being read when a value was missing or an error
+    /// happened: the item with no answer, or without the field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub at: Vec<Found>,
+    /// The value that was missing, as a path, for a `missing` outcome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
 }
 
 /// Something worth knowing that does not change the result.
@@ -113,6 +120,8 @@ fn reason(rule: &Rule, result: &RuleEvaluation) -> Reason {
             .filter(|(name, _)| read.contains(&name.as_str()))
             .map(|(name, found)| (name.clone(), found.clone()))
             .collect(),
+        at: result.at.clone(),
+        missing: result.missing.clone(),
     }
 }
 
@@ -131,18 +140,7 @@ fn sentence(reason: &Reason) -> String {
     if !reason.description.is_empty() {
         text.push_str(&format!(" ({})", reason.description.trim_end_matches('.')));
     }
-    let error = reason.error.as_ref().map(|e| format!(" ({e})")).unwrap_or_default();
-    text.push_str(&match (reason.outcome, &reason.check) {
-        ("pass", _) => ": it passed".to_string(),
-        ("fail", Some(check)) => format!(": failed `{check}`"),
-        ("fail", None) => ": a check failed".to_string(),
-        ("missing", Some(check)) => format!(": a value needed by `{check}` is missing"),
-        ("missing", None) => ": a value it needs is missing".to_string(),
-        (_, Some(check)) => format!(": `{check}` could not be evaluated{error}"),
-        (_, None) => format!(": it could not be evaluated{error}"),
-    });
-    text.push('.');
-    for (name, found) in &reason.found {
+    let items = |found: &[Found]| -> String {
         let items: Vec<String> = found
             .iter()
             .map(|f| match &f.tool {
@@ -150,7 +148,28 @@ fn sentence(reason: &Reason) -> String {
                 None => format!("{} {}", f.kind, f.id),
             })
             .collect();
-        text.push_str(&format!(" `{name}` found: {}.", items.join(", ")));
+        items.join(", ")
+    };
+    // The history item a fault is about.
+    let on = match reason.at.is_empty() {
+        true => String::new(),
+        false => format!(" on {}", items(&reason.at)),
+    };
+    let error = reason.error.as_ref().map(|e| format!(" ({e})")).unwrap_or_default();
+    text.push_str(&match (reason.outcome, &reason.check, &reason.missing) {
+        ("pass", _, _) => ": it passed".to_string(),
+        ("fail", Some(check), _) => format!(": failed `{check}`"),
+        ("fail", None, _) => ": a check failed".to_string(),
+        ("missing", Some(check), Some(path)) => format!(": `{path}` is missing{on}, and `{check}` needs it"),
+        ("missing", None, Some(path)) => format!(": `{path}` is missing{on}"),
+        ("missing", Some(check), None) => format!(": a value needed by `{check}` is missing{on}"),
+        ("missing", None, None) => format!(": a value it needs is missing{on}"),
+        (_, Some(check), _) => format!(": `{check}` could not be evaluated{error}{on}"),
+        (_, None, _) => format!(": it could not be evaluated{error}{on}"),
+    });
+    text.push('.');
+    for (name, found) in &reason.found {
+        text.push_str(&format!(" `{name}` found: {}.", items(found)));
     }
     text
 }

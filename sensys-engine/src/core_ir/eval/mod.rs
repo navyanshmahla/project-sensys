@@ -61,6 +61,12 @@ pub(crate) struct RuleEvaluation {
     /// in the order the let has them. Says what a failing rule found;
     /// never affects a result.
     pub found: BTreeMap<String, Vec<Found>>,
+    /// The value that was missing, as a path (`event.context`), when the
+    /// outcome is `Missing` and a path is what was missing.
+    pub missing: Option<String>,
+    /// The history row being read when the rule faulted, when the fault is
+    /// about that row: the item an answer or a field is missing on.
+    pub at: Vec<Found>,
 }
 
 /// A history event a let found.
@@ -152,6 +158,13 @@ fn evaluate_rows(
             Outcome::Missing => Some(&rule.case.missing),
             Outcome::Error => Some(&rule.case.error),
         };
+        // What the fault is about. Neither changes a result.
+        let missed = executor.missed.take().filter(|_| fault == Some(Fault::Missing));
+        let on_row = match (&fault, &missed) {
+            (Some(Fault::Missing), missed) => missed.as_ref().is_some_and(|(_, row)| *row),
+            (Some(Fault::Error(_)), _) => true,
+            (None, _) => false,
+        };
         rules.push(RuleEvaluation {
             rule_id: rule.id.clone(),
             outcome,
@@ -162,6 +175,8 @@ fn evaluate_rows(
             let_evaluations: executor.counts,
             failed: executor.failed,
             found: executor.found,
+            missing: missed.map(|(path, _)| path),
+            at: if on_row { executor.at } else { Vec::new() },
         });
     }
     let mut outputs = BTreeMap::new();
@@ -258,6 +273,9 @@ struct Executor<'a> {
     let_stack: Vec<String>,
     failed: Option<usize>,
     found: BTreeMap<String, Vec<Found>>,
+    at: Vec<Found>,
+    /// The last path that had no value, and whether it reads a history row.
+    missed: Option<(String, bool)>,
 }
 
 impl<'a> Executor<'a> {
@@ -276,6 +294,8 @@ impl<'a> Executor<'a> {
             let_stack: Vec::new(),
             failed: None,
             found: BTreeMap::new(),
+            at: Vec::new(),
+            missed: None,
         }
     }
 
@@ -368,26 +388,27 @@ impl<'a> Executor<'a> {
     /// Remembers the events in `rows` as what the let being evaluated found.
     fn note_found(&mut self, rows: &[Frame]) {
         let Some(name) = self.let_stack.last() else { return };
-        let mut found = Vec::new();
-        'rows: for row in rows {
-            for (alias, (_, id)) in &row.events {
-                if found.len() == FOUND_LIMIT {
-                    break 'rows;
-                }
-                let tool = match row.aliases.get(alias) {
-                    Some(Value::Record(fields)) => match fields.get("tool") {
-                        Some(Value::String(tool)) => Some(tool.clone()),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let kind = row.kinds.get(alias).cloned().unwrap_or_default();
-                found.push(Found { id: id.clone(), kind, tool });
-            }
-        }
+        let mut found: Vec<Found> = rows.iter().flat_map(Frame::found).collect();
+        found.truncate(FOUND_LIMIT);
         if !found.is_empty() {
             self.found.insert(name.clone(), found);
         }
+    }
+}
+
+impl Frame {
+    /// The history events this row is made of.
+    fn found(&self) -> impl Iterator<Item = Found> + '_ {
+        self.events.iter().map(|(alias, (_, id))| {
+            let tool = match self.aliases.get(alias) {
+                Some(Value::Record(fields)) => match fields.get("tool") {
+                    Some(Value::String(tool)) => Some(tool.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            Found { id: id.clone(), kind: self.kinds.get(alias).cloned().unwrap_or_default(), tool }
+        })
     }
 }
 

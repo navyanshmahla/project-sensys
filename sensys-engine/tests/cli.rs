@@ -373,6 +373,21 @@ fn explain_plan_says_how_each_query_runs() {
          pay tool_failed: every row is read; kept for 15s behind the newest time\ngate\n  reads no history"
     );
 
+    // A compiled artifact (what a Python program becomes) reads the same.
+    let artifact = unique_temp_path("explain.json");
+    let compiled = Command::new(env!("CARGO_BIN_EXE_sensys")).arg("compile").arg(&source).output().unwrap();
+    fs::write(&artifact, &compiled.stdout).unwrap();
+    for command in ["explain-plan", "check"] {
+        let from_artifact = Command::new(env!("CARGO_BIN_EXE_sensys")).arg(command).arg(&artifact).output().unwrap();
+        let from_source = Command::new(env!("CARGO_BIN_EXE_sensys")).arg(command).arg(&source).output().unwrap();
+        assert_eq!(from_artifact.status.code(), from_source.status.code(), "{}", stderr(&from_artifact));
+        assert_eq!(stdout(&from_artifact), stdout(&from_source));
+    }
+    fs::write(&artifact, "{\"format\": \"other\"}").unwrap();
+    let unknown = Command::new(env!("CARGO_BIN_EXE_sensys")).arg("check").arg(&artifact).output().unwrap();
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(stderr(&unknown).contains("unsupported artifact format"), "{}", stderr(&unknown));
+
     fs::write(&source, "SENSYS 1\nPOLICY").unwrap();
     let bad = Command::new(env!("CARGO_BIN_EXE_sensys")).arg("explain-plan").arg(&source).output().unwrap();
     assert_eq!(bad.status.code(), Some(1));

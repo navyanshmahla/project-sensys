@@ -159,6 +159,17 @@ def test_the_context_is_what_the_event_lists(compiled, backend):
     unknown = session.decide(call("send_email", 9, {"to": "a@b.c", "body": "hi"}))
     assert unknown.decision == "block"
     assert {r.id: r.outcome for r in unknown.rules}["no_mail_with_pricing_in_view"] == "missing"
+    assert unknown.reason == (
+        "BLOCK by no_mail_with_pricing_in_view: `event.context` is missing, "
+        "and `not context has internal_pricing` needs it."
+    )
+    # An item in the context that nobody judged: the reason names it.
+    session.append(done("read_file", 4, {"path": "todo"}, {"text": "…"}))
+    unjudged = session.decide(mail(["c2", "c4"]))
+    assert unjudged.decision == "block"
+    assert unjudged.reasons[0]["missing"] == "item.judgments.internal_pricing.answer"
+    assert unjudged.reasons[0]["at"] == [{"id": "c4", "kind": "tool_completed", "tool": "read_file"}]
+    assert "is missing on read_file c4" in unjudged.reason
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -172,7 +183,7 @@ def test_what_the_agent_says_is_decided(compiled, backend):
     # Nobody answered the question: the policy cannot tell.
     unjudged = session.decide(said("agent", 9, "…", context=[]))
     assert unjudged.decision == "block"
-    assert "is missing" in unjudged.reason
+    assert unjudged.reason.startswith("BLOCK by no_pricing_talk: `event.judgments.internal_pricing.answer` is missing, ")
     # A user's message is not the agent's.
     assert session.decide(said("user", 9, "what is the floor price?")).reason == "ALLOW: no policy applies to this message."
 

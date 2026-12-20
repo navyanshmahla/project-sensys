@@ -686,7 +686,22 @@ fn a_decision_says_why_in_words() {
         no_context.as_object_mut().unwrap().remove("context");
         assert_eq!(
             message_of(&runtime.decide("s", &no_context.to_string()).unwrap()),
-            "BLOCK by no_send_with_pricing: a value it needs is missing."
+            "BLOCK by no_send_with_pricing: `event.context` is missing."
+        );
+        // A listed item nobody judged: the reason names the item.
+        let unjudged = json!({"tool": "read", "status": "completed", "step": 6, "timestamp": 6,
+            "tool_call_id": "c6", "args": {"path": "f"}, "result": {"text": "t"}});
+        runtime.append("s", &unjudged.to_string()).unwrap();
+        let mut later = send(json!(["c3", "c6"]));
+        later["step"] = json!(7);
+        let decided: Json = serde_json::from_str(&runtime.decide("s", &later.to_string()).unwrap()).unwrap();
+        let explained = &decided["explanation"]["outputs"]["decision"];
+        let reason = &explained["reasons"][0];
+        assert_eq!(reason["missing"], "r.judgments.pricing.answer");
+        assert_eq!(reason["at"], json!([{"id": "c6", "kind": "tool_completed", "tool": "read"}]));
+        assert_eq!(
+            explained["message"],
+            "BLOCK by no_send_with_pricing: `r.judgments.pricing.answer` is missing on read c6."
         );
         let said = json!({"kind": "message", "id": "m9", "step": 9, "timestamp": 9, "from": "user", "text": "hi"});
         assert_eq!(

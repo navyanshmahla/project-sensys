@@ -52,7 +52,19 @@ impl Executor<'_> {
                         .cloned()
                         .ok_or_else(|| error("unknown variable"))?,
                 };
-                value.path(segments)
+                let value = value.path(segments)?;
+                if value == Value::Missing {
+                    // Kept for the reason: the last value found missing
+                    // is the one a missing fault is about.
+                    let name = match root {
+                        PathRoot::Event => "event",
+                        PathRoot::Environment => "env",
+                        PathRoot::Alias(name) | PathRoot::Let(name) | PathRoot::Variable(name) => name,
+                    };
+                    let path: Vec<&str> = std::iter::once(name).chain(segments.iter().map(String::as_str)).collect();
+                    self.missed = Some((path.join("."), matches!(root, PathRoot::Alias(_))));
+                }
+                Ok(value)
             }
             CoreExpr::GroupKey { slot } => frame
                 .groups

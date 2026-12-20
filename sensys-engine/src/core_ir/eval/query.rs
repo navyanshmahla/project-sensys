@@ -109,7 +109,12 @@ impl Executor<'_> {
             Op::Filter { input, predicate } => {
                 let mut kept = Vec::new();
                 for frame in self.node(*input)?.rows()? {
-                    if self.eval(predicate, &frame)?.boolean()? {
+                    let keep = self.eval(predicate, &frame).and_then(|value| value.boolean());
+                    if keep.is_err() {
+                        // The row a value was missing on, for the reason.
+                        self.at = frame.found().collect();
+                    }
+                    if keep? {
                         kept.push(frame);
                     }
                 }

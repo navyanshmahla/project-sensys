@@ -188,7 +188,18 @@ fn api_error(errors: &str) -> String {
     }
 }
 
+/// The program in a file: `.sensys` source, or a JSON artifact (what a
+/// program written in Python compiles to).
 fn compile_or_report(source: &str, path: &Path, ctx: LoweringContext) -> Option<Compiled> {
+    if source.trim_start().starts_with('{') {
+        return match Compiled::from_artifact(source) {
+            Ok(compiled) => Some(compiled),
+            Err(errors) => {
+                eprintln!("error: `{}`: {}", path.display(), api_error(&errors));
+                None
+            }
+        };
+    }
     match Compiled::from_source_diagnostics(source, ctx) {
         Ok(compiled) => Some(compiled),
         Err(diagnostics) => {
@@ -369,8 +380,8 @@ fn usage() -> String {
     r#"Usage:
   sensys compile <path.sensys> [--format json|cbor] [--out compiled.json|compiled.sensysc] [--bundle-id id] [--version version] [--environment-id id] [--print-hash] [--deny-warnings]
   sensys hash <artifact>
-  sensys explain-plan <path.sensys>
-  sensys check <path.sensys> [--format text|json]
+  sensys explain-plan <path.sensys|artifact.json>
+  sensys check <path.sensys|artifact.json> [--format text|json]
   sensys eval <path.sensys|artifact.json> <trace.jsonl>... [--env env.json] [--format text|json] [--max-examples n] [--backend reference|dbsp]
 
 Defaults:
