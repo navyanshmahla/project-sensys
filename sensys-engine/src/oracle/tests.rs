@@ -187,6 +187,7 @@ fn program(bindings: Vec<Bound>, requirements: Vec<CoreExpr>) -> CoreProgram {
             malformed: BTreeMap::from([("decision".into(), literal(DecisionIr::Block))]),
         },
         requires: Vec::new(),
+        judgments: Vec::new(),
     };
     program.requires = crate::core_ir::validate::used_extensions(&program, &Registry::builtin());
     program

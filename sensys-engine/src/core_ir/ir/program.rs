@@ -23,6 +23,19 @@ pub(crate) struct CoreProgram {
     pub runtime: RuntimeSettings,
     /// Every extension the program uses, with the version it was built for.
     pub requires: Vec<ExtRef>,
+    /// Questions answered outside the engine (`core_ir::judgments`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub judgments: Vec<JudgmentDecl>,
+}
+
+/// A yes/no question about a piece of content, answered by a model the
+/// engine does not run. The answer arrives on the event it is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct JudgmentDecl {
+    pub name: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 /// The schema of one kind of event. When `key` is set, events of this kind
@@ -217,6 +230,9 @@ impl CoreProgram {
         let mut program = self.clone();
         for rule in &mut program.rules {
             rule.origins = None;
+        }
+        for judgment in &mut program.judgments {
+            judgment.origin = None;
         }
         for kind in &mut program.event_kinds {
             for variant in &mut kind.variants {

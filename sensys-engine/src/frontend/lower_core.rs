@@ -147,6 +147,7 @@ pub(crate) fn lower_draft(
             defaults: Default::default(),
         }],
         rules,
+        judgments: Vec::new(),
         runtime: RuntimeSettings {
             max_lateness: runtime.max_lateness.clone(),
             malformed: BTreeMap::from([(DECISION.into(), literal(runtime.malformed_event))]),

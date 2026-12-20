@@ -25,7 +25,8 @@
 //! ```
 //!
 //! `mode` is `scalar`, `latest`, `first`, `all` or `distinct`. A let source
-//! is `{ "source": "let", "name": "rows" }`. Everything after `from` may be
+//! is `{ "source": "let", "name": "rows" }`. `{ "source": "events", "kind":
+//! "message", "matching": [..] }` reads any kind of event. Everything after `from` may be
 //! left out.
 
 use crate::core_ir::ir::NodeId;
@@ -53,6 +54,13 @@ pub(crate) enum Source {
     Tool {
         tool: String,
         status: ToolStatus,
+    },
+    /// History events of any kind, narrowed by field equalities: every
+    /// tool's completed calls, or messages.
+    Events {
+        kind: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        matching: Vec<FieldMatch>,
     },
     /// The rows of an earlier array let.
     Let {
@@ -175,7 +183,7 @@ impl Planner<'_> {
             }
         }
         let relations = || std::iter::once(&q.from).chain(q.joins.iter().map(|j| &j.relation));
-        if q.window.is_some() && !relations().any(|r| matches!(r.source, Source::Tool { .. })) {
+        if q.window.is_some() && !relations().any(|r| !matches!(r.source, Source::Let { .. })) {
             return Err("query-level temporal scope has no raw tool stream to constrain".into());
         }
         let mut root = self.relation(&q.from, q.window.as_ref())?;
@@ -260,7 +268,7 @@ impl Planner<'_> {
                 for r in relations() {
                     let alias = r.alias.clone();
                     match r.source {
-                        Source::Tool { .. } => {
+                        Source::Tool { .. } | Source::Events { .. } => {
                             keys.push(SortKey {
                                 key: SortKeyKind::EventStep {
                                     alias: alias.clone(),
@@ -318,10 +326,7 @@ impl Planner<'_> {
 
     fn relation(&mut self, r: &Relation, query_window: Option<&Window>) -> Result<NodeId, String> {
         match &r.source {
-            Source::Tool { tool, status } => {
-                if *status == ToolStatus::Proposed {
-                    return Err("history reads completed or failed calls, not proposals".into());
-                }
+            Source::Tool { .. } | Source::Events { .. } => {
                 let window = r.window.as_ref().or(query_window).cloned();
                 if let Some(Window::Before { anchor }) = &window {
                     let step = CoreExpr::Path {
@@ -332,7 +337,26 @@ impl Planner<'_> {
                         return Err("BEFORE anchor must be exactly `event.step`".into());
                     }
                 }
-                Ok(self.push(tool_scan(tool, *status, &r.alias, window)))
+                Ok(self.push(match &r.source {
+                    Source::Tool { tool, status } => {
+                        if *status == ToolStatus::Proposed {
+                            return Err("history reads completed or failed calls, not proposals".into());
+                        }
+                        tool_scan(tool, *status, &r.alias, window)
+                    }
+                    Source::Events { kind, matching } => {
+                        if kind == ToolStatus::Proposed.kind() {
+                            return Err("history reads completed or failed calls, not proposals".into());
+                        }
+                        Op::Scan {
+                            kind: kind.clone(),
+                            alias: r.alias.clone(),
+                            matching: matching.clone(),
+                            window,
+                        }
+                    }
+                    Source::Let { .. } => unreachable!("matched above"),
+                }))
             }
             Source::Let { name } => {
                 if r.window.is_some() {
@@ -366,7 +390,7 @@ fn check_shape(q: &Query) -> Result<(), String> {
             "scalar SELECT requires a global aggregate without GROUP BY"
         }
         SelectMode::Latest
-            if !matches!(q.from.source, Source::Tool { .. })
+            if matches!(q.from.source, Source::Let { .. })
                 || grouped
                 || has_aggregate
                 || !q.order_by.is_empty() =>

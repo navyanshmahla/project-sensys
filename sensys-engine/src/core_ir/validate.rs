@@ -214,6 +214,15 @@ impl<'a> Validator<'a> {
         for (name, value) in &p.runtime.malformed {
             self.output_value(name, value, "malformed value");
         }
+        let mut questions = BTreeSet::new();
+        for judgment in &p.judgments {
+            if !questions.insert(judgment.name.as_str()) {
+                self.error(format!("judgment `{}` declared twice", judgment.name));
+            }
+            if judgment.question.trim().is_empty() {
+                self.error(format!("judgment `{}` has no question", judgment.name));
+            }
+        }
         let mut ids = BTreeSet::new();
         for rule in &p.rules {
             self.rule = Some(rule.id.clone());

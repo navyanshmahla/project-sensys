@@ -218,6 +218,7 @@ pub(super) fn program(registry: &Registry) -> CoreProgram {
         rules: vec![rule],
         runtime: RuntimeSettings::default(),
         requires: vec![],
+        judgments: vec![],
     };
     program.requires = used_extensions(&program, registry);
     program

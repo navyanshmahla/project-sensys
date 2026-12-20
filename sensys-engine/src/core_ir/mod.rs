@@ -22,6 +22,7 @@ pub(crate) mod io;
 pub(crate) mod ir;
 #[cfg(test)]
 pub(crate) mod plan;
+pub(crate) mod judgments;
 pub(crate) mod messages;
 pub(crate) mod tools;
 pub(crate) mod validate;

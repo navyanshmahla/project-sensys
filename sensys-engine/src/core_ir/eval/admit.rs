@@ -150,6 +150,7 @@ pub(crate) fn conforms(program: &CoreProgram, event: &CoreEvent) -> Vec<Malforme
     }
     let mut reasons = Vec::new();
     record(&fields, given, "", &mut reasons);
+    reasons.extend(crate::core_ir::judgments::scores(event));
     reasons
 }
 

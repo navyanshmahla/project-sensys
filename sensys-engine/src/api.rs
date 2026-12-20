@@ -14,7 +14,10 @@ use crate::core_ir::draft::{finish, DraftError, DraftProgram};
 use crate::core_ir::eval::admit::malformed;
 use crate::core_ir::io::{decode_input, encode_evaluation, Decoded};
 use crate::core_ir::ir::{CoreProgram, EventKindDecl, Origin};
-use crate::core_ir::tools::tool_event_kinds as tool_kinds;
+use crate::core_ir::judgments::{demands, extra_fields};
+use crate::core_ir::messages::{message_kind, MESSAGE};
+use crate::core_ir::tools::{tool_event_kinds as tool_kinds, tool_event_kinds_with};
+use crate::core_ir::ir::JudgmentDecl;
 use crate::core_ir::validate::validate_schema;
 use crate::core_ir::{decide, Registry};
 use crate::frontend::{compile_sensys_core_diagnostics, LoweringContext};
@@ -119,6 +122,41 @@ pub fn tool_event_kinds(tools: &str) -> ApiResult {
         serde_json::from_str(tools).map_err(|e| message(format!("not a tool list: {e}")))?;
     let kinds: Vec<EventKindDecl> = tool_kinds(&tools);
     Ok(serde_json::to_string(&kinds).expect("event kinds serialize"))
+}
+
+/// The event kinds of a program: `{tools: [{name, args, result}],
+/// messages?, withheld?, context?, judgments?: [{name, question}]}`. The
+/// last three add the fields a program that uses them needs
+/// (`core_ir::judgments::extra_fields`).
+pub fn event_kinds(spec: &str) -> ApiResult {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Spec {
+        tools: Vec<ToolSchemaIr>,
+        #[serde(default)]
+        messages: bool,
+        #[serde(default)]
+        withheld: bool,
+        #[serde(default)]
+        context: bool,
+        #[serde(default)]
+        judgments: Vec<JudgmentDecl>,
+    }
+    let spec: Spec =
+        serde_json::from_str(spec).map_err(|e| message(format!("not an event kind spec: {e}")))?;
+    let extra = |kind: &str| extra_fields(kind, spec.withheld, spec.context, &spec.judgments);
+    let mut kinds = tool_event_kinds_with(&spec.tools, &|status| extra(status.kind()));
+    if spec.messages {
+        kinds.push(message_kind(extra(MESSAGE)));
+    }
+    Ok(serde_json::to_string(&kinds).expect("event kinds serialize"))
+}
+
+/// The questions a program asks of a model it does not run, and the events
+/// each must be answered on: `[{name, question, on: [{kind, tool?,
+/// content}]}]`.
+pub fn judgments(program: &str) -> ApiResult {
+    Ok(serde_json::to_string(&demands(&load(program)?)).expect("demands serialize"))
 }
 
 /// Compile-time warnings: the `CheckReport`, plus its `text`.

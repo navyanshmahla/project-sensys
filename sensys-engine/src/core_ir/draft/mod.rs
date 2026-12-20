@@ -30,6 +30,8 @@ pub(crate) struct DraftProgram {
     pub outputs: Vec<OutputDecl>,
     pub rules: Vec<DraftRule>,
     pub runtime: RuntimeSettings,
+    #[serde(default)]
+    pub judgments: Vec<JudgmentDecl>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -107,6 +109,7 @@ pub(crate) fn finish(
         rules,
         runtime: draft.runtime,
         requires: Vec::new(),
+        judgments: draft.judgments,
     };
     program.requires = used_extensions(&program, registry);
     validate_schema(&program, registry).map_err(|errors| {

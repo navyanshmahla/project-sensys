@@ -53,6 +53,13 @@ impl Compiled {
     /// How the incremental backend runs each query: the rows it keeps, how
     /// a decision finds them, and what it answers from running totals.
     /// Plain text for people; the wording is not stable.
+    /// The questions the program asks of a model the engine does not run,
+    /// and the events each must be answered on, as JSON:
+    /// `[{name, question, on: [{kind, tool?, content}]}]`.
+    pub fn judgments(&self) -> String {
+        serde_json::to_string(&crate::core_ir::judgments::demands(&self.0)).expect("demands serialize")
+    }
+
     pub fn explain_plan(&self) -> String {
         crate::runtime::dbsp::compile::explain(&self.0, &Registry::builtin())
     }

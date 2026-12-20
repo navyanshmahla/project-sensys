@@ -465,3 +465,162 @@ fn a_default_names_a_declared_kind_and_a_valid_value() {
     let error = broken(&|d| d["message"] = json!({"type": "string", "value": "maybe"}));
     assert!(error.contains("a decision is one of"), "{error}");
 }
+
+/// `CONTENT` with one question for a model and the context list: agent
+/// messages must not be judged `pricing` (score at least 9/10), and `send`
+/// is refused while a `read` result in the context is.
+fn judged_program() -> String {
+    let spec = json!({
+        "tools": [
+            {"name": "read", "args": [{"name": "path", "type": {"type": "string"}, "optional": false}],
+             "result": [{"name": "text", "type": {"type": "string"}, "optional": false}]},
+            {"name": "send", "args": [{"name": "body", "type": {"type": "string"}, "optional": false}], "result": []},
+        ],
+        "messages": true, "withheld": true, "context": true,
+        "judgments": [
+            {"name": "pricing", "question": "Does this contain internal pricing?"},
+            {"name": "unused", "question": "Is this rude?"},
+        ],
+    });
+    let kinds: Json = serde_json::from_str(&api::event_kinds(&spec.to_string()).unwrap()).unwrap();
+    let path = |root: Json, segments: &[&str]| json!({"kind": "path", "root": root, "segments": segments});
+    let event = |segments: &[&str]| path(json!({"root": "event"}), segments);
+    let row = |segments: &[&str]| path(json!({"root": "alias", "name": "r"}), segments);
+    let literal = |value: Json| json!({"kind": "literal", "value": value});
+    let binary = |op: &str, left: Json, right: Json| json!({"kind": "binary", "op": op, "left": left, "right": right});
+    let judged = |at: &dyn Fn(&[&str]) -> Json| {
+        binary(
+            "and",
+            binary("eq", at(&["judgments", "pricing", "answer"]), literal(json!({"type": "boolean", "value": true}))),
+            binary(
+                "gte",
+                at(&["judgments", "pricing", "score"]),
+                literal(json!({"type": "number", "value": {"numerator": "9", "denominator": "10"}})),
+            ),
+        )
+    };
+    let case = json!({"pass": {"type": "string", "value": "allow"}, "fail": {"type": "string", "value": "block"},
+        "missing": {"type": "string", "value": "block"}, "error": {"type": "string", "value": "block"}});
+    let allow = json!({"type": "string", "value": "allow"});
+    let draft = json!({
+        "version": 1, "id": "judged", "label": "1", "environment_id": "test",
+        "event_kinds": kinds,
+        "outputs": [{"name": "decision", "kind": "decision", "default": allow,
+            "defaults": {"tool_completed": allow, "message": allow}}],
+        "runtime": {},
+        "judgments": spec["judgments"],
+        "rules": [
+            {"id": "no_pricing_said", "emit": "decision", "case": case,
+             "trigger": {"kind": "message", "filters": [binary("eq", event(&["from"]), literal(json!({"type": "string", "value": "agent"})))]},
+             "check": [{"kind": "unary", "op": "not", "expr": judged(&event)}]},
+            {"id": "no_send_with_pricing", "emit": "decision", "case": case,
+             "trigger": {"kind": "tool_proposed", "matching": [{"path": ["tool"], "value": {"type": "string", "value": "send"}}], "filters": []},
+             "queries": [{"name": "seen", "query": {
+                 "mode": "latest", "value": row(&["tool_call_id"]),
+                 "from": {"alias": "r", "source": {"source": "events", "kind": "tool_completed",
+                     "matching": [{"path": ["tool"], "value": {"type": "string", "value": "read"}}]}},
+                 "filters": [binary("and",
+                     binary("in", row(&["tool_call_id"]), event(&["context"])),
+                     judged(&row))]}}],
+             "check": [{"kind": "unary", "op": "not_exists", "expr": path(json!({"root": "let", "name": "seen"}), &[])}]},
+        ],
+    });
+    api::finish_draft(&draft.to_string()).unwrap()
+}
+
+#[test]
+fn a_program_lists_where_each_question_must_be_answered() {
+    let demands: Json = serde_json::from_str(&api::judgments(&judged_program()).unwrap()).unwrap();
+    assert_eq!(
+        demands,
+        json!([
+            {"name": "pricing", "question": "Does this contain internal pricing?", "on": [
+                {"kind": "message", "content": "text"},
+                {"kind": "tool_completed", "tool": "read", "content": "result"},
+            ]},
+            {"name": "unused", "question": "Is this rude?", "on": []},
+        ])
+    );
+    // A program that asks nothing has no list and no such field in its artifact.
+    assert_eq!(api::judgments(&program(SOURCE)).unwrap(), "[]");
+    assert!(!program(SOURCE).contains("judgments"));
+}
+
+#[test]
+fn a_judgment_is_read_from_the_event_and_an_absent_one_is_missing() {
+    for backend in backend_names() {
+        let mut runtime = Runtime::open_backend(&judged_program(), "{}", backend).unwrap();
+        let said = |answer: Option<(bool, &str)>| {
+            let mut e = json!({"kind": "message", "id": "m9", "step": 9, "timestamp": 9, "from": "agent", "text": "…"});
+            if let Some((answer, score)) = answer {
+                e["judgments"] = json!({"pricing": {"answer": answer, "score": score}});
+            }
+            e
+        };
+        let decide = |runtime: &mut Runtime, event: &Json| outcomes(&runtime.decide("s", &event.to_string()).unwrap());
+        let one = |outcome: &str| rules(&[("no_pricing_said", outcome)]);
+        assert_eq!(decide(&mut runtime, &said(Some((false, "0.99")))), ("allow".into(), one("pass")));
+        assert_eq!(decide(&mut runtime, &said(Some((true, "0.95")))), ("block".into(), one("fail")));
+        assert_eq!(decide(&mut runtime, &said(Some((true, "0.9")))), ("block".into(), one("fail")));
+        // Sure enough is the policy's choice: below its threshold is a pass.
+        assert_eq!(decide(&mut runtime, &said(Some((true, "0.89")))), ("allow".into(), one("pass")));
+        // No answer: the rule cannot tell, so it takes its missing value.
+        assert_eq!(decide(&mut runtime, &said(None)), ("block".into(), one("missing")));
+
+        // A score is between 0 and 1, and an answer has both parts.
+        for (judgment, expected) in [
+            (json!({"answer": true, "score": "1.01"}), "`judgments.pricing.score` must be between 0 and 1"),
+            (json!({"answer": true, "score": -1}), "`judgments.pricing.score` must be between 0 and 1"),
+            (json!({"answer": true}), "missing `score`"),
+        ] {
+            let mut event = said(None);
+            event["judgments"] = json!({"pricing": judgment});
+            let decided: Json = serde_json::from_str(&runtime.decide("s", &event.to_string()).unwrap()).unwrap();
+            let message = decided["malformed"][0]["message"].as_str().unwrap_or_default().to_string();
+            assert!(message.contains(expected), "{expected} not in {decided}");
+        }
+        let mut undeclared = said(None);
+        undeclared["judgments"] = json!({"rude": {"answer": true, "score": 1}});
+        let decided: Json = serde_json::from_str(&runtime.decide("s", &undeclared.to_string()).unwrap()).unwrap();
+        assert_eq!(decided["malformed"][0]["reason"], "schema");
+    }
+}
+
+#[test]
+fn the_context_list_says_which_items_the_model_sees() {
+    for backend in backend_names() {
+        let mut runtime = Runtime::open_backend(&judged_program(), "{}", backend).unwrap();
+        let read = |step: u64, pricing: Option<bool>| {
+            let mut e = json!({"tool": "read", "status": "completed", "step": step, "timestamp": step,
+                "tool_call_id": format!("c{step}"), "args": {"path": "f"}, "result": {"text": "t"}});
+            if let Some(answer) = pricing {
+                e["judgments"] = json!({"pricing": {"answer": answer, "score": 1}});
+            }
+            e
+        };
+        runtime.append("s", &read(1, Some(false)).to_string()).unwrap();
+        runtime.append("s", &read(2, Some(true)).to_string()).unwrap();
+        let send = |runtime: &mut Runtime, context: Option<&[&str]>| {
+            let mut e = json!({"tool": "send", "step": 9, "timestamp": 9, "tool_call_id": "c9", "args": {"body": "hi"}});
+            if let Some(ids) = context {
+                e["context"] = json!(ids);
+            }
+            outcomes(&runtime.decide("s", &e.to_string()).unwrap())
+        };
+        let one = |outcome: &str| rules(&[("no_send_with_pricing", outcome)]);
+        // The pricing result is in the context.
+        assert_eq!(send(&mut runtime, Some(&["c1", "c2"])), ("block".into(), one("fail")));
+        // It was compacted away, or never shown: only what is listed counts.
+        assert_eq!(send(&mut runtime, Some(&["c1"])), ("allow".into(), one("pass")));
+        assert_eq!(send(&mut runtime, Some(&[])), ("allow".into(), one("pass")));
+        assert_eq!(send(&mut runtime, Some(&["c2", "gone"])), ("block".into(), one("fail")));
+        // Without the list the rule cannot tell.
+        assert_eq!(send(&mut runtime, None), ("block".into(), one("missing")));
+
+        // An unjudged result in the context: the rule cannot tell either.
+        runtime.append("s", &read(3, None).to_string()).unwrap();
+        let mut e = json!({"tool": "send", "step": 9, "timestamp": 9, "tool_call_id": "c9", "args": {"body": "hi"}});
+        e["context"] = json!(["c3"]);
+        assert_eq!(outcomes(&runtime.decide("s", &e.to_string()).unwrap()), ("block".into(), one("missing")));
+    }
+}
