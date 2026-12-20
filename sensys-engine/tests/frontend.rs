@@ -201,7 +201,8 @@ fn cli_compiles_json() {
         String::from_utf8_lossy(&result.stderr)
     );
     let json = fs::read_to_string(&output).unwrap();
-    assert!(json.contains("\"ir_version\": 1"));
+    assert!(json.contains("\"format\": \"sensys.core.v1\""), "{json}");
+    assert!(json.contains("\"version\": 1"), "{json}");
     let _ = fs::remove_file(input);
     let _ = fs::remove_file(output);
 }

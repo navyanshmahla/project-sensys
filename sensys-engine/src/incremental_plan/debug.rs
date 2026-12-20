@@ -1,16 +1,20 @@
 use super::{build_incremental_plan, validate_incremental_plan};
-use crate::logical_plan::planner::build_logical_plan;
 use crate::optimizer::search::{optimize, OptimizerOptions};
-use crate::{compile_sensys_source, LoweringContext};
+use crate::LoweringContext;
 
 /// Unstable inspection output only; not a canonical or executable artifact.
+/// Compiles `.sensys` through core IR and reports the incremental plan.
 pub fn compile_incremental_plan_debug_json(
     source: &str,
     context: LoweringContext,
 ) -> Result<Vec<u8>, String> {
-    let ir = compile_sensys_source(source, context).map_err(|e| e.to_string())?;
-    let logical = build_logical_plan(&ir).map_err(|e| e.to_string())?;
-    let optimized = optimize(&logical, &OptimizerOptions::default()).map_err(|e| e.to_string())?;
+    crate::Compiled::from_source(source, context)
+        .map_err(|e| e.to_string())?
+        .plan_debug_json(crate::PlanStage::Incremental)
+}
+
+pub(crate) fn incremental_plan_debug_json(logical: &crate::logical_plan::ir::LogicalProgramPlan) -> Result<Vec<u8>, String> {
+    let optimized = optimize(logical, &OptimizerOptions::default()).map_err(|e| e.to_string())?;
     let selected = optimized
         .alternatives
         .last()

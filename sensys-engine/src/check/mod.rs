@@ -31,20 +31,6 @@ pub fn check_sensys_source(source: &str, context: LoweringContext) -> Result<Che
     Ok(check_core(&program, &Registry::builtin()))
 }
 
-/// Checks a program compiled from `source`; findings carry source excerpts.
-/// A bridge until the CLI reads core IR: compiles `source` again, to core IR.
-pub fn check_compiled(program: &crate::policy_ir::CompiledPolicyProgramIr, source: &str) -> CheckReport {
-    let context = LoweringContext {
-        policy_bundle_id: program.bundle.policy_bundle_id.clone(),
-        version: program.bundle.version.clone(),
-        environment_id: program.bundle.environment_id.clone(),
-    };
-    match compile_sensys_core(source, context) {
-        Ok(core) => check_core(&core, &Registry::builtin()),
-        Err(_) => CheckReport { format: CHECK_FORMAT, findings: Vec::new() },
-    }
-}
-
 /// Checks a core IR program. Findings carry source excerpts when the
 /// program has origins.
 pub(crate) fn check_core(program: &CoreProgram, registry: &Registry) -> CheckReport {

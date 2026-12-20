@@ -58,7 +58,9 @@ fn compile_json_writes_debug_artifact() {
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let artifact = fs::read_to_string(&output_path).unwrap();
-    assert!(artifact.contains("\"policy_bundle_id\": \"refund_policy_bundle_v1\""));
+    assert!(artifact.contains("\"format\": \"sensys.core.v1\""), "{artifact}");
+    assert!(artifact.contains("\"id\": \"refund_policy_bundle_v1\""), "{artifact}");
+    assert!(artifact.contains("\"kind\": \"tool_proposed\""), "{artifact}");
     assert!(artifact.contains("\"refund_requires_verification\""));
 }
 
@@ -327,7 +329,8 @@ fn compile_prints_warnings_to_stderr_and_still_succeeds() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(stderr(&output).contains("warning[conflicting-policies]"), "{}", stderr(&output));
     let artifact: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(artifact["bundle"]["policies"].as_array().unwrap().len(), 2);
+    assert_eq!(artifact["format"], "sensys.core.v1");
+    assert_eq!(artifact["program"]["rules"].as_array().unwrap().len(), 2);
 
     let clean = unique_temp_path("compile_clean.sensys");
     fs::write(&clean, refund_source()).unwrap();

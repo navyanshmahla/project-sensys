@@ -1,8 +1,4 @@
-use sensys_engine::{
-    compile_incremental_plan_debug_json, compile_sensys_diagnostics, render_diagnostics,
-    compile_physical_plan_debug_json, sha256_hex, to_canonical_cbor, to_debug_json,
-    LoweringContext,
-};
+use sensys_engine::{render_diagnostics, sha256_hex, Compiled, LoweringContext, PlanStage};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,7 +36,6 @@ fn run() -> Result<i32, String> {
 }
 
 fn check(args: Vec<String>) -> Result<i32, String> {
-    use sensys_engine::check::check_compiled;
     let mut input = None;
     let mut json = false;
     let mut index = 0;
@@ -79,7 +74,7 @@ fn check(args: Vec<String>) -> Result<i32, String> {
     let Some(compiled) = compile_or_report(&source, &input, ctx) else {
         return Ok(1);
     };
-    let report = check_compiled(&compiled, &source);
+    let report = compiled.check();
     if json {
         let bytes = serde_json::to_string_pretty(&report).map_err(|err| err.to_string())?;
         println!("{bytes}");
@@ -91,8 +86,8 @@ fn check(args: Vec<String>) -> Result<i32, String> {
 
 /// Compiles `source`, or prints every error (rustc-style, to stderr) and
 /// returns `None`.
-fn compile_or_report(source: &str, path: &Path, ctx: LoweringContext) -> Option<sensys_engine::CompiledPolicyProgramIr> {
-    match compile_sensys_diagnostics(source, ctx) {
+fn compile_or_report(source: &str, path: &Path, ctx: LoweringContext) -> Option<Compiled> {
+    match Compiled::from_source_diagnostics(source, ctx) {
         Ok(compiled) => Some(compiled),
         Err(diagnostics) => {
             eprint!("{}", render_diagnostics(&diagnostics, source, &path.display().to_string()));
@@ -168,7 +163,7 @@ fn compile(args: Vec<String>) -> Result<i32, String> {
         None => return Ok(1),
     };
     // Warnings go to stderr so the artifact on stdout stays machine-readable.
-    let warnings = sensys_engine::check::check_compiled(&compiled, &source);
+    let warnings = compiled.check();
     if !warnings.findings.is_empty() {
         eprint!("{}", warnings.render_text());
         if deny_warnings {
@@ -178,9 +173,10 @@ fn compile(args: Vec<String>) -> Result<i32, String> {
     }
     let artifact = match format {
         OutputFormat::Json => {
-            to_debug_json(&compiled).map_err(|err| format!("failed to serialize JSON: {err}"))?
+            compiled.to_json().map_err(|err| format!("failed to serialize JSON: {err}"))?
         }
-        OutputFormat::Cbor => to_canonical_cbor(&compiled)
+        OutputFormat::Cbor => compiled
+            .to_cbor()
             .map_err(|err| format!("failed to serialize canonical CBOR: {err}"))?,
     };
 
@@ -239,19 +235,15 @@ fn plan(args: Vec<String>) -> Result<(), String> {
     let input = input.ok_or_else(usage)?;
     let source = fs::read_to_string(&input)
         .map_err(|err| format!("failed to read `{}`: {err}", input.display()))?;
-    let compile = if stage == "incremental" {
-        compile_incremental_plan_debug_json
-    } else {
-        compile_physical_plan_debug_json
+    let stage = if stage == "incremental" { PlanStage::Incremental } else { PlanStage::Physical };
+    let ctx = LoweringContext {
+        policy_bundle_id: infer_bundle_id(&input),
+        version: "0.1.0".into(),
+        environment_id: "default".into(),
     };
-    let report = compile(
-        &source,
-        LoweringContext {
-            policy_bundle_id: infer_bundle_id(&input),
-            version: "0.1.0".into(),
-            environment_id: "default".into(),
-        },
-    )?;
+    let report = Compiled::from_source(&source, ctx)
+        .map_err(|e| e.to_string())?
+        .plan_debug_json(stage)?;
     if let Some(output) = output {
         fs::write(&output, report)
             .map_err(|err| format!("failed to write `{}`: {err}", output.display()))?;
@@ -318,11 +310,12 @@ Defaults:
   --environment-id  default
 
 Notes:
+  compile writes the core IR artifact (format sensys.core.v1).
   cbor output is canonical CBOR and requires --out.
   plan compiles SENSYS 1 into an unstable physical-plan debug report; it does not execute events.
   errors are printed to stderr with the source line and suggestions; they exit 1.
   compile prints policy warnings (dead, covered, never-passing, never-failing, conflicting or duplicate
-  policies; unguarded tools, unknown agents, unused bindings) to stderr; with --deny-warnings it exits 1
+  policies; unguarded tools, unknown agents, unused lets) to stderr; with --deny-warnings it exits 1
   and writes no artifact when there are any.
   check prints only the warnings (text or json) and exits 2 when there are any.
 "#

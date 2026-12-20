@@ -1,17 +1,21 @@
 use super::{planner::build_physical_plan, validate::validate_physical_plan};
-use crate::logical_plan::planner::build_logical_plan;
 use crate::optimizer::search::{optimize, OptimizerOptions};
-use crate::{compile_sensys_source, LoweringContext};
+use crate::LoweringContext;
 
 /// Compile source through optimization and physical planning for inspection.
 /// This JSON is an unstable debug report, not a canonical executable artifact.
+/// Compiles `.sensys` through core IR and reports the physical plan.
 pub fn compile_physical_plan_debug_json(
     source: &str,
     context: LoweringContext,
 ) -> Result<Vec<u8>, String> {
-    let ir = compile_sensys_source(source, context).map_err(|e| e.to_string())?;
-    let logical = build_logical_plan(&ir).map_err(|e| e.to_string())?;
-    let optimized = optimize(&logical, &OptimizerOptions::default()).map_err(|e| e.to_string())?;
+    crate::Compiled::from_source(source, context)
+        .map_err(|e| e.to_string())?
+        .plan_debug_json(crate::PlanStage::Physical)
+}
+
+pub(crate) fn physical_plan_debug_json(logical: &crate::logical_plan::ir::LogicalProgramPlan) -> Result<Vec<u8>, String> {
+    let optimized = optimize(logical, &OptimizerOptions::default()).map_err(|e| e.to_string())?;
     let selected = optimized
         .alternatives
         .last()
