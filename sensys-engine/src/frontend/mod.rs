@@ -1,4 +1,5 @@
 pub mod ast;
+mod core;
 mod lower;
 mod parser;
 mod semantic;
@@ -6,6 +7,8 @@ mod semantic;
 pub use lower::*;
 pub use parser::*;
 pub use semantic::*;
+#[allow(unused_imports)]
+pub(crate) use self::core::{compile_sensys_core, compile_sensys_core_diagnostics};
 
 use crate::diagnostic::{Diagnostic, ParseError};
 use crate::policy_ir::CompiledPolicyProgramIr;
