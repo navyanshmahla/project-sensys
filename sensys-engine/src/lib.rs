@@ -5,6 +5,8 @@
 
 pub mod artifact;
 pub mod check;
+#[allow(dead_code)]
+pub(crate) mod core_ir;
 pub mod diagnostic;
 #[allow(dead_code)]
 pub(crate) mod incremental_algebra;

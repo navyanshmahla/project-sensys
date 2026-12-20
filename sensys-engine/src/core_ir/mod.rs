@@ -1,0 +1,28 @@
+//! Core IR: a small, stable program representation that front ends (the
+//! Python SDK, `.sensys`) compile to and every backend reads.
+//!
+//! Two layers:
+//! - a fixed core that changes rarely: expressions (`ir::expr`), query
+//!   operators over the event log (`ir::query`), and rules (`ir::program`);
+//! - extension points resolved by name against `ext::Registry`: output
+//!   kinds, aggregates and functions. Event kinds are plain data.
+//!
+//! A new feature such as a reward output is one file in `ext/` and one line
+//! in `Registry::builtin`; the IR, `validate` and `eval` do not change.
+
+pub(crate) mod ext;
+pub(crate) mod ir;
+pub(crate) mod validate;
+
+#[allow(unused_imports)]
+pub(crate) use ext::Registry;
+#[allow(unused_imports)]
+pub(crate) use ir::CoreProgram;
+#[allow(unused_imports)]
+pub(crate) use validate::validate;
+
+use crate::optimizer::reference::Fault;
+
+pub(crate) fn error(message: &str) -> Fault {
+    Fault::Error(message.into())
+}

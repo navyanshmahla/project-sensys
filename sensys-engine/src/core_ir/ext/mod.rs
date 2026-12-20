@@ -1,0 +1,174 @@
+//! Extension points.
+//!
+//! The IR names outputs, aggregates and functions; this registry gives them
+//! meaning. Adding one is one file implementing a trait plus one line in
+//! `Registry::builtin`. Nothing outside an extension's file matches on its
+//! name: the validator and evaluator only call these traits.
+//!
+//! Every method a backend might use for speed (`props`, `linear`) has a
+//! conservative default, so an extension needs only its semantics. A checker
+//! that does not know a function treats it as opaque and stays silent.
+
+pub(crate) mod aggregate;
+pub(crate) mod output;
+
+use crate::optimizer::reference::{EvalResult, Value};
+use crate::policy_ir::TypeIr;
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+use super::ir::{ExtKind, ExtRef};
+
+/// How emitted values of an output combine into one.
+pub(crate) trait OutputKind: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn version(&self) -> u32 {
+        1
+    }
+    /// The type of values rules may emit.
+    fn value_type(&self) -> TypeIr;
+    /// Whether a declared value (case or default) is acceptable.
+    fn validate(&self, value: &Value) -> Result<(), String>;
+    /// Combine the values emitted by applicable rules, in rule order.
+    /// `default` is used by convention when nothing was emitted.
+    fn combine(&self, emitted: &[Value], default: &Value) -> Value;
+    /// Algebraic facts backends may use. Unknown by default.
+    fn props(&self) -> CombineProps {
+        CombineProps::NONE
+    }
+}
+
+/// A function over the rows of a group.
+pub(crate) trait AggregateFn: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn version(&self) -> u32 {
+        1
+    }
+    /// `values` holds the argument for each row, or `None` when the call has
+    /// no argument. `rows` is the group size.
+    fn eval(&self, values: Option<Vec<Value>>, rows: usize) -> EvalResult<Value>;
+    /// Whether it can be maintained by adding and removing rows. Unknown by default.
+    fn linear(&self) -> bool {
+        false
+    }
+}
+
+/// A pure function of its arguments.
+pub(crate) trait ScalarFn: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn version(&self) -> u32 {
+        1
+    }
+    fn arity(&self) -> std::ops::RangeInclusive<usize>;
+    fn eval(&self, args: Vec<Value>) -> EvalResult<Value>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct CombineProps {
+    pub commutative: bool,
+    pub associative: bool,
+    pub idempotent: bool,
+}
+
+impl CombineProps {
+    pub(crate) const NONE: Self = Self {
+        commutative: false,
+        associative: false,
+        idempotent: false,
+    };
+}
+
+/// The extensions a program may use. Deterministic: keyed and listed by name.
+#[derive(Default)]
+pub(crate) struct Registry {
+    outputs: BTreeMap<&'static str, Box<dyn OutputKind>>,
+    aggregates: BTreeMap<&'static str, Box<dyn AggregateFn>>,
+    functions: BTreeMap<&'static str, Box<dyn ScalarFn>>,
+}
+
+impl Registry {
+    pub(crate) fn empty() -> Self {
+        Self::default()
+    }
+
+    /// Everything the engine ships with.
+    pub(crate) fn builtin() -> Self {
+        Self::empty()
+            .with_output(output::decision::Decision)
+            .with_aggregate(aggregate::builtin::Count)
+            .with_aggregate(aggregate::builtin::Sum)
+            .with_aggregate(aggregate::builtin::Min)
+            .with_aggregate(aggregate::builtin::Max)
+    }
+
+    pub(crate) fn with_output(mut self, ext: impl OutputKind + 'static) -> Self {
+        let previous = self.outputs.insert(ext.name(), Box::new(ext));
+        assert!(previous.is_none(), "output kind registered twice");
+        self
+    }
+
+    pub(crate) fn with_aggregate(mut self, ext: impl AggregateFn + 'static) -> Self {
+        let previous = self.aggregates.insert(ext.name(), Box::new(ext));
+        assert!(previous.is_none(), "aggregate registered twice");
+        self
+    }
+
+    pub(crate) fn with_function(mut self, ext: impl ScalarFn + 'static) -> Self {
+        let previous = self.functions.insert(ext.name(), Box::new(ext));
+        assert!(previous.is_none(), "function registered twice");
+        self
+    }
+
+    pub(crate) fn output(&self, name: &str) -> Option<&dyn OutputKind> {
+        self.outputs.get(name).map(Box::as_ref)
+    }
+
+    pub(crate) fn aggregate(&self, name: &str) -> Option<&dyn AggregateFn> {
+        self.aggregates.get(name).map(Box::as_ref)
+    }
+
+    pub(crate) fn function(&self, name: &str) -> Option<&dyn ScalarFn> {
+        self.functions.get(name).map(Box::as_ref)
+    }
+
+    /// The registered version of an extension, if it exists.
+    pub(crate) fn version(&self, kind: ExtKind, name: &str) -> Option<u32> {
+        match kind {
+            ExtKind::Output => self.output(name).map(|e| e.version()),
+            ExtKind::Aggregate => self.aggregate(name).map(|e| e.version()),
+            ExtKind::Function => self.function(name).map(|e| e.version()),
+        }
+    }
+
+    /// A reference to the registered extension, for `CoreProgram::requires`.
+    pub(crate) fn reference(&self, kind: ExtKind, name: &str) -> Option<ExtRef> {
+        Some(ExtRef {
+            kind,
+            name: name.into(),
+            version: self.version(kind, name)?,
+        })
+    }
+
+    /// The registry as data, for front ends (the Python SDK) to build against.
+    pub(crate) fn describe(&self) -> serde_json::Value {
+        serde_json::json!({
+            "outputs": self.outputs.values().map(|e| serde_json::json!({
+                "name": e.name(),
+                "version": e.version(),
+                "value_type": e.value_type(),
+                "props": e.props(),
+            })).collect::<Vec<_>>(),
+            "aggregates": self.aggregates.values().map(|e| serde_json::json!({
+                "name": e.name(),
+                "version": e.version(),
+                "linear": e.linear(),
+            })).collect::<Vec<_>>(),
+            "functions": self.functions.values().map(|e| serde_json::json!({
+                "name": e.name(),
+                "version": e.version(),
+                "min_args": e.arity().start(),
+                "max_args": e.arity().end(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
