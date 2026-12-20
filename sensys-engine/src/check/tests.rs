@@ -9,7 +9,7 @@ use crate::core_ir::ir::{CoreExpr as ExprIr, CoreProgram, Rule};
 use crate::core_ir::tools::{declared_tools, matched_tool, tool_event, tool_match, ToolStatus, PROPOSED};
 use crate::core_ir::validate::event_fields;
 use crate::frontend::{compile_sensys_core, LoweringContext};
-use crate::optimizer::reference::{Exact, Outcome, Value};
+use crate::core_ir::value::{Exact, Outcome, Value};
 use crate::core_ir::ir::{FieldSchemaIr, LiteralIr, TypeIr};
 use std::collections::BTreeMap;
 
@@ -569,14 +569,14 @@ impl Lcg {
 fn literals(e: &ExprIr, out: &mut Vec<Value>) {
     match e {
         ExprIr::Literal { value } => {
-            if let Ok(v) = crate::optimizer::reference::value::literal(value) {
+            if let Ok(v) = crate::core_ir::value::literal(value) {
                 out.push(v);
             }
             if let LiteralIr::Number(n) = value {
                 let x = Exact::parse(&n.numerator, &n.denominator).unwrap();
                 for d in [Exact::new(1, 2).unwrap(), Exact::integer(1)] {
                     for op in [crate::core_ir::ir::BinaryOpIr::Add, crate::core_ir::ir::BinaryOpIr::Subtract] {
-                        let v = crate::optimizer::reference::value::binary(op, Value::Number(x.clone()), Value::Number(d.clone()));
+                        let v = crate::core_ir::value::binary(op, Value::Number(x.clone()), Value::Number(d.clone()));
                         out.extend(v.ok());
                     }
                 }

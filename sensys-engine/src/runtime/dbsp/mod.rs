@@ -10,10 +10,14 @@
 //! - `backend`: the circuit, its views and the `Backend` implementation.
 //! - `storage`: checkpoints on disk.
 
+#[cfg(feature = "dbsp")]
 pub(crate) mod backend;
-mod compile;
+// Needs nothing from DBSP, and `sensys explain-plan` reports it in any build.
+pub(crate) mod compile;
+#[cfg(feature = "dbsp")]
 pub(crate) mod data;
+#[cfg(feature = "dbsp")]
 mod storage;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dbsp"))]
 mod tests;

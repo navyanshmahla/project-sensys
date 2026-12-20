@@ -13,8 +13,7 @@
 //!
 //! This type speaks JSON (see `core_ir::io`), like `crate::api`.
 
-#[cfg(feature = "dbsp")]
-mod dbsp;
+pub(crate) mod dbsp;
 mod reference;
 mod trace;
 
@@ -25,7 +24,7 @@ use crate::check::{check_deployed, CheckReport};
 use crate::core_ir::eval::admit::{malformed, Malformed};
 use crate::core_ir::io::{decode_environment, decode_event, encode_evaluation, EventError};
 use crate::core_ir::{CoreEvaluation, CoreEvent, CoreProgram, Registry};
-use crate::optimizer::reference::Value;
+use crate::core_ir::value::Value;
 use serde_json::{json, Value as Json};
 
 /// What every backend decides with.

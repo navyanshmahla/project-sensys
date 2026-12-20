@@ -8,7 +8,7 @@ use crate::core_ir::ir::{LiteralIr, TypeIr};
 
 fn registry() -> Registry {
     use crate::core_ir::ext::{AggregateFn, OutputKind, ScalarFn};
-    use crate::optimizer::reference::{EvalResult, Value};
+    use crate::core_ir::value::{EvalResult, Value};
     // Stand-ins with the names the sample program uses.
     struct Reward;
     impl OutputKind for Reward {

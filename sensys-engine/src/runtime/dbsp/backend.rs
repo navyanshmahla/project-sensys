@@ -13,7 +13,7 @@ use crate::core_ir::eval::admit::{malformed, Malformed, Tip};
 use crate::core_ir::eval::{evaluate_closed, evaluate_over, matches_all, Rows};
 use crate::core_ir::ir::NodeId;
 use crate::core_ir::{CoreEvaluation, CoreEvent, CoreInput, CoreProgram, Registry};
-use crate::optimizer::reference::{Exact, Value};
+use crate::core_ir::value::{Exact, Value};
 use crate::runtime::{Backend, Context};
 use dbsp::typed_batch::IndexedZSetReader;
 use dbsp::utils::Tup2;

@@ -1,4 +1,7 @@
-use super::{error, EvalResult, Fault};
+//! Values, exact numbers and the scalar operators: what every evaluator and
+//! backend computes with.
+
+use super::error;
 use crate::core_ir::ir::{BinaryOpIr, LiteralIr, UnaryOpIr};
 use crate::logical_plan::ir::{AggregateIr};
 use num_bigint::BigInt;
@@ -6,6 +9,25 @@ use num_integer::Integer;
 use num_traits::{One, Signed, Zero};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+
+/// Why a value could not be computed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Fault {
+    Missing,
+    Error(String),
+}
+
+pub(crate) type EvalResult<T> = Result<T, Fault>;
+
+/// What a rule came to for one event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    NotApplicable,
+    Pass,
+    Fail,
+    Missing,
+    Error,
+}
 
 /// Canonical arbitrary-precision rational. No float conversion is provided.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

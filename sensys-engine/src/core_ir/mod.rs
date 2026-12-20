@@ -10,8 +10,8 @@
 //! A new feature such as a reward output is one file in `ext/` and one line
 //! in `Registry::builtin`; the IR, `validate` and `eval` do not change.
 //!
-//! `eval` is the reference semantics. `plan` builds the logical plan the
-//! optimizer and the incremental and physical planners read.
+//! `eval` is the reference semantics. `plan` (test-only) builds the logical
+//! plan that the second evaluator in `crate::oracle` walks.
 
 pub(crate) mod draft;
 pub(crate) mod eval;
@@ -20,9 +20,11 @@ pub(crate) mod ext;
 pub(crate) mod infer;
 pub(crate) mod io;
 pub(crate) mod ir;
+#[cfg(test)]
 pub(crate) mod plan;
 pub(crate) mod tools;
 pub(crate) mod validate;
+pub(crate) mod value;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -36,7 +38,7 @@ pub(crate) use ir::CoreProgram;
 #[allow(unused_imports)]
 pub(crate) use validate::validate;
 
-use crate::optimizer::reference::Fault;
+use value::Fault;
 
 pub(crate) fn error(message: &str) -> Fault {
     Fault::Error(message.into())

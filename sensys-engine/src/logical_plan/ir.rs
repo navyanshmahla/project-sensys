@@ -4,7 +4,7 @@ use crate::core_ir::ir::{
 };
 use serde::{Deserialize, Serialize};
 
-// Catalog and enum types the logical plan shares with the planners.
+// Catalog and enum types the logical plan shares with the front end and core IR.
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolSchemaIr {

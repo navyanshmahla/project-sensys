@@ -6,7 +6,7 @@ use crate::core_ir::ext::{AggregateFn, CombineProps, OutputKind, ScalarFn};
 use crate::core_ir::ir::*;
 use crate::core_ir::validate::{used_extensions, validate_schema};
 use crate::core_ir::{error, evaluate, CoreEvent, CoreInput, Registry};
-use crate::optimizer::reference::{EvalResult, Outcome, Value};
+use crate::core_ir::value::{EvalResult, Outcome, Value};
 use crate::core_ir::ir::{BinaryOpIr, ExactNumberIr, FieldSchemaIr, LiteralIr, TypeIr};
 use std::collections::BTreeMap;
 
@@ -26,7 +26,7 @@ impl OutputKind for Reward {
     }
     fn combine(&self, emitted: &[Value], default: &Value) -> Value {
         emitted.iter().fold(default.clone(), |total, v| {
-            crate::optimizer::reference::value::binary(BinaryOpIr::Add, total.clone(), v.clone())
+            crate::core_ir::value::binary(BinaryOpIr::Add, total.clone(), v.clone())
                 .unwrap_or(total)
         })
     }

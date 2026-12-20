@@ -23,7 +23,7 @@ pub use report::{CheckReport, Finding, FindingKind, SourceRef, CHECK_FORMAT};
 
 use crate::core_ir::ext::Registry;
 use crate::core_ir::ir::{CoreExpr, CoreProgram, ExactNumberIr, LiteralIr, PathRoot, RecordField};
-use crate::optimizer::reference::Value;
+use crate::core_ir::value::Value;
 use crate::frontend::{compile_sensys_core, LoweringContext};
 
 /// Compiles a `.sensys` source and checks its policies.

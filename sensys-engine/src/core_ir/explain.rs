@@ -8,7 +8,7 @@
 use super::eval::admit::Malformed;
 use super::eval::{CoreEvaluation, CoreEvent};
 use super::ir::CoreProgram;
-use crate::optimizer::reference::Value;
+use crate::core_ir::value::Value;
 use serde::Serialize;
 use std::collections::BTreeMap;
 

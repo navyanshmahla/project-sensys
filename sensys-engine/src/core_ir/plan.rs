@@ -1,9 +1,9 @@
-//! Core IR to the logical plan, so the existing optimizer, incremental and
-//! physical planners run on core programs.
+//! Core IR to the logical plan. Test-only: the logical plan is what the
+//! second evaluator (`crate::oracle`) walks, to cross-check `core_ir::eval`.
 //!
-//! The planners know tool events and the `decision` output. A program using
-//! anything else (another output kind, other event kinds, a function) is not
-//! plannable yet: it still runs on the reference evaluator.
+//! Logical plans know tool events and the `decision` output. A program using
+//! anything else (another output kind, other event kinds, a function) has
+//! no logical plan and is not cross-checked this way.
 
 use super::ext::output::decision;
 use super::ir::*;

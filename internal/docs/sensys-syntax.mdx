@@ -100,7 +100,7 @@ RUNTIME {
 `MAX_LATENESS` is what lets the engine forget old rows under duration windows.
 Without it, a `WITHIN <duration>` window must keep every row, because a late
 event could still land inside it. See
-[Physical Executor Benchmarks](/docs/physical-benchmarks).
+[the DBSP backend](/docs/runtime#the-dbsp-backend).
 
 ## Policies
 
@@ -263,8 +263,8 @@ nest. A quantifier variable may not shadow a visible name.
 
 `sensys compile policy.sensys` parses, checks and lowers a file to core IR
 (see [Core IR](/docs/core-ir)), as debug JSON or canonical CBOR.
-`sensys plan policy.sensys` additionally runs the planner and optimizer and
-prints the physical plan as an unstable debug report.
+`sensys explain-plan policy.sensys` prints, per query, the rows the runtime
+keeps, how a decision finds them and for how long (plain text, not stable).
 Errors are printed with the source line, a caret and suggestions such as
 `did you mean`, and one run reports an error per broken declaration.
 `sensys compile` also prints warnings (dead, covered, never-passing,

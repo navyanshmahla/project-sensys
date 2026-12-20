@@ -1,13 +1,13 @@
 //! `count`, `sum`, `min`, `max`, with the reference semantics in
-//! `optimizer/reference/value.rs`: exact sums, MISSING min/max of nothing,
+//! `core_ir/value.rs`: exact sums, MISSING min/max of nothing,
 //! ERROR on a non-number or a missing value.
 
 use crate::core_ir::error;
 use crate::core_ir::ext::AggregateFn;
 use crate::core_ir::ir::TypeIr;
 use crate::logical_plan::ir::AggregateIr;
-use crate::optimizer::reference::value::aggregate;
-use crate::optimizer::reference::{EvalResult, Exact, Value};
+use crate::core_ir::value::aggregate;
+use crate::core_ir::value::{EvalResult, Exact, Value};
 
 pub(crate) struct Count;
 pub(crate) struct Sum;

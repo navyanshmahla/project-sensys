@@ -1,8 +1,8 @@
 //! The core evaluator and the logical-plan evaluator agree on every
-//! outcome, decision, fault and demanded let value, over the physical
+//! outcome, decision, fault and demanded let value, over the
 //! fixtures' traces and random decisions on the documented examples.
-//! The physical executor is checked against the core evaluator in
-//! `physical_plan/execution_tests.rs`.
+//! Every runtime backend is run on the same random decisions
+//! (`runtime::tests::backend_agrees`).
 
 use super::oracle::{evaluate_core, logical};
 use crate::core_ir::ir::{CoreExpr, LiteralIr, TypeIr};
@@ -10,8 +10,8 @@ use crate::core_ir::tools::declared_tools;
 use crate::core_ir::validate::validate_schema;
 use crate::core_ir::{CoreProgram, Registry};
 use crate::logical_plan::ir::ToolSchemaIr;
-use crate::optimizer::reference::{evaluate_plan, Event, EventStatus, Input, Value};
-use crate::physical_plan::fixtures::{self, BODIES, CHURN_BODIES, FIXTURES};
+use crate::oracle::{evaluate_plan, Event, EventStatus, Input, Value};
+use super::fixtures::{self, BODIES, CHURN_BODIES, FIXTURES};
 use crate::LoweringContext;
 use std::collections::BTreeMap;
 
@@ -41,7 +41,7 @@ pub(crate) fn compile(source: &str) -> CoreProgram {
 }
 
 #[test]
-fn physical_fixtures_agree_over_generated_traces() {
+fn fixtures_agree_over_generated_traces() {
     let sources = FIXTURES
         .iter()
         .map(|(_, s)| s.to_string())
@@ -100,14 +100,14 @@ fn pool(core: &CoreProgram) -> Vec<Value> {
         for e in rule.exprs() {
             e.walk(&mut |e| {
                 if let CoreExpr::Literal { value } = e {
-                    if let Ok(v) = crate::optimizer::reference::value::literal(value) {
+                    if let Ok(v) = crate::core_ir::value::literal(value) {
                         pool.push(v);
                     }
                     if let LiteralIr::Number(_) = value {
-                        if let Ok(v) = crate::optimizer::reference::value::literal(value) {
+                        if let Ok(v) = crate::core_ir::value::literal(value) {
                             for d in [-1, 1] {
                                 pool.extend(
-                                    crate::optimizer::reference::value::binary(
+                                    crate::core_ir::value::binary(
                                         crate::core_ir::ir::BinaryOpIr::Add,
                                         v.clone(),
                                         Value::number(d),
@@ -328,7 +328,7 @@ fn documented_examples_agree_on_random_decisions() {
 }
 
 #[test]
-fn physical_fixtures_agree_on_random_decisions() {
+fn fixtures_agree_on_random_decisions() {
     let mut seen = BTreeMap::new();
     let sources = FIXTURES
         .iter()

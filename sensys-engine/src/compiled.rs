@@ -21,13 +21,6 @@ struct Artifact<'a> {
     program: &'a CoreProgram,
 }
 
-/// Which plan `Compiled::plan_debug_json` reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlanStage {
-    Incremental,
-    Physical,
-}
-
 impl Compiled {
     pub fn from_source(source: &str, context: LoweringContext) -> Result<Self, CompileError> {
         compile_sensys_core(source, context).map(Self)
@@ -57,12 +50,10 @@ impl Compiled {
         Artifact { format: CORE_FORMAT, program: &self.0 }
     }
 
-    /// An unstable debug report of the plan the engine would run.
-    pub fn plan_debug_json(&self, stage: PlanStage) -> Result<Vec<u8>, String> {
-        let logical = crate::core_ir::plan::to_logical(&self.0)?;
-        match stage {
-            PlanStage::Incremental => crate::incremental_plan::debug::incremental_plan_debug_json(&logical),
-            PlanStage::Physical => crate::physical_plan::debug::physical_plan_debug_json(&logical),
-        }
+    /// How the incremental backend runs each query: the rows it keeps, how
+    /// a decision finds them, and what it answers from running totals.
+    /// Plain text for people; the wording is not stable.
+    pub fn explain_plan(&self) -> String {
+        crate::runtime::dbsp::compile::explain(&self.0, &Registry::builtin())
     }
 }

@@ -1,5 +1,5 @@
-//! The core evaluator as the test oracle for the planners and executors,
-//! with results in the shape their suites compare against.
+//! The core evaluator with results in the shape of the logical-plan
+//! evaluator (`crate::oracle`), so the two can be compared.
 
 use crate::core_ir::ext::output::decision;
 use crate::core_ir::ir::DecisionIr;
@@ -8,14 +8,14 @@ use crate::core_ir::tools::tool_input;
 use crate::core_ir::{evaluate, evaluate_let, CoreProgram, Registry};
 use crate::frontend::{compile_sensys_core, LoweringContext};
 use crate::logical_plan::ir::LogicalProgramPlan;
-use crate::optimizer::reference::{BindingEvaluation, Evaluation, Input, PolicyEvaluation, Value};
+use crate::oracle::{BindingEvaluation, Evaluation, Input, PolicyEvaluation, Value};
 
 /// Compiles `.sensys` to core IR, panicking on errors.
 pub(crate) fn compile(source: &str, ctx: LoweringContext) -> CoreProgram {
     compile_sensys_core(source, ctx).unwrap_or_else(|e| panic!("{e}\n{source}"))
 }
 
-/// The logical plan the planners start from.
+/// The logical plan the second evaluator walks.
 pub(crate) fn logical(program: &CoreProgram) -> LogicalProgramPlan {
     to_logical(program).unwrap_or_else(|e| panic!("not plannable: {e}"))
 }

@@ -5,7 +5,7 @@
 //! row-determining stages (sources, scope, joins, WHERE, grouping, HAVING) and
 //! never the ordering keys or the SELECT projection.
 //!
-//! It walks the logical plan directly, never calling the optimizer or a
+//! It walks the logical plan directly, never calling a
 //! runtime, and is checked against the core IR evaluator (`core_ir/eval`),
 //! which defines semantics.
 //! Inputs are already decoded/validated: schema defaults, RFC3339 parsing and
@@ -13,13 +13,10 @@
 //! Every decision starts fresh policy-local lazy binding caches. The cache
 //! snapshots include only demanded bindings, including failed evaluations.
 
-#[cfg(test)]
 mod plan;
-pub(crate) mod value;
 
-#[cfg(test)]
+pub(crate) use crate::core_ir::value::{self, EvalResult, Exact, Fault, Outcome, Value};
 pub(crate) use plan::{evaluate_plan, evaluate_plan_binding, evaluate_plan_with_metrics};
-pub(crate) use value::{Exact, Value};
 
 use crate::core_ir::ir::DecisionIr;
 use num_bigint::BigInt;
@@ -61,23 +58,6 @@ pub(crate) struct Input {
     pub event: Event,
     pub history: Vec<Event>,
     pub environment: Value,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Fault {
-    Missing,
-    Error(String),
-}
-
-pub(crate) type EvalResult<T> = Result<T, Fault>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Outcome {
-    NotApplicable,
-    Pass,
-    Fail,
-    Missing,
-    Error,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

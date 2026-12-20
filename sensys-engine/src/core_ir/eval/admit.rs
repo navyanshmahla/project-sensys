@@ -14,8 +14,8 @@
 use super::{CoreEvaluation, CoreEvent, RuleEvaluation};
 use crate::core_ir::ext::Registry;
 use crate::core_ir::ir::*;
-use crate::optimizer::reference::value::literal;
-use crate::optimizer::reference::{Fault, Outcome, Value};
+use crate::core_ir::value::literal;
+use crate::core_ir::value::{Fault, Outcome, Value};
 use num_bigint::BigInt;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};

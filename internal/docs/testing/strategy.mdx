@@ -15,21 +15,24 @@ cargo test
 
 The integration tests under `tests/`:
 
-- `cli.rs`: command-line behavior, artifact output, and `sensys plan` reports
+- `cli.rs`: command-line behavior, artifact output, `sensys eval` and
+  `sensys explain-plan`
 - `frontend.rs`: source-to-core-IR compilation through the public `Compiled`
   API, validation errors, canonical CBOR, and generated-source robustness
   (malformed input errors, never panics)
 - `diagnostics.rs`: multi-error reports and their rendering
 
 Each compiler stage also has in-crate tests next to its code
-(`src/core_ir/`, `src/frontend/`, `src/logical_plan/`, `src/optimizer/`,
-`src/incremental_plan/`, `src/incremental_algebra/`, `src/physical_plan/`).
+(`src/core_ir/`, `src/frontend/`, `src/check/`, `src/runtime/`).
 
-The core IR evaluator in `src/core_ir/eval/` is the oracle. The optimizer,
-incremental and physical suites compare their results against it
-(`src/core_ir/tests/oracle.rs`). `src/core_ir/tests/parity.rs` also checks
-the logical-plan evaluator against it over the fixture traces and random
-decisions on the documented examples.
+The core IR evaluator in `src/core_ir/eval/` defines the semantics. Two things
+are compared against it:
+
+- `src/oracle/` is a second, older evaluator that walks a logical plan. It is
+  test-only. `src/core_ir/tests/parity.rs` checks that both agree on every
+  outcome, decision, fault and let value, over fixture traces and random
+  decisions on the documented examples.
+- Every runtime backend. See the next section.
 
 For heavier property runs:
 
@@ -37,22 +40,33 @@ For heavier property runs:
 PROPTEST_CASES=5000 cargo test
 ```
 
-## Physical Executor Tests
+## Runtime Tests
 
-The physical-plan executor has three in-crate layers under
-`src/physical_plan/`:
+The reference backend is `core_ir/eval` over a session's whole log. The DBSP
+backend must give the same answers, and is only built with the `dbsp`
+feature, so run the suite both ways:
 
-- `model_tests.rs`: model-based state-machine test. Generated command
-  sequences (append, batch append, decide, replay) with out-of-order
-  timestamps run against the executor and the full-trace reference evaluator,
-  with and without `MAX_LATENESS`; proptest shrinks disagreements to the
-  shortest sequence.
-- `scaling_tests.rs`: the performance gate. Counted work per decision must be
-  identical at 10× the history for windowed policies. Deterministic, so it
-  runs in the default `cargo test`.
-- `report_tests.rs`: `#[ignore]`d release-mode wall-clock report, never a gate.
+```bash
+cargo test
+cargo test --features dbsp
+```
 
-See `internal/docs/physical-benchmarks.mdx` for the methodology and results.
+- `src/core_ir/tests/parity.rs`: every case of the sweep also goes through
+  every backend (`runtime::tests::backend_agrees`).
+- `src/runtime/dbsp/tests.rs`:
+  - a differential property test: random two-session streams (keys, absent
+    key fields, step and duration windows, late events, refused events,
+    closed sessions) through both backends, comparing every decision and
+    every let value;
+  - the same with a store, checkpointing and reopening at random points;
+  - direct tests for what is kept, when a running total may answer, and what
+    a checkpoint holds;
+  - `scaling`, an `#[ignore]`d release-mode timing report, never a gate.
+
+When changing the DBSP backend, break it on purpose and check that a test
+fails: expire a row one step early, drop the rows without a key value, let a
+total answer when a summed value is missing. Make sure the broken version
+compiles; a build error looks like a pass if you only count failed tests.
 
 ## Mutation Testing
 

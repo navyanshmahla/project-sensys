@@ -3,8 +3,8 @@
 use super::{matches_all, present, Data, Executor, Frame};
 use crate::core_ir::error;
 use crate::core_ir::ir::{Cardinality, NodeId, Op, SortKey, SortKeyKind, Window};
-use crate::optimizer::reference::value::{binary, integer};
-use crate::optimizer::reference::{EvalResult, Value};
+use crate::core_ir::value::{binary, integer};
+use crate::core_ir::value::{EvalResult, Value};
 use crate::core_ir::ir::{BinaryOpIr, OrderDirectionIr};
 use num_bigint::BigInt;
 use std::cmp::Ordering;

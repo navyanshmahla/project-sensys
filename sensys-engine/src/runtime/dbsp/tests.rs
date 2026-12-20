@@ -1,6 +1,6 @@
 use super::data::{decode, encode, encode_key, Stored};
 use crate::core_ir::CoreEvent;
-use crate::optimizer::reference::{Exact, Value};
+use crate::core_ir::value::{Exact, Value};
 use dbsp::typed_batch::IndexedZSetReader;
 use dbsp::utils::Tup2;
 use dbsp::{OrdIndexedZSet, OutputHandle, RootCircuit, Runtime, ZSetHandle};

@@ -135,126 +135,8 @@ fn semantic_error_exits_nonzero() {
     assert!(stderr(&output).contains("unknown field `elgible`"));
 }
 
-#[test]
-fn plan_emits_deterministic_optimized_physical_report_to_stdout_and_file() {
-    let source_path = unique_temp_path("physical.sensys");
-    let output_path = unique_temp_path("physical.json");
-    fs::write(
-        &source_path,
-        r#"SENSYS 1
-TOOL pay { ARGS { customer: string amount: number } RESULT {} }
-ENV { limit: number }
-POLICY p {
-  WHEN pay.PROPOSED
-  LET total = SELECT SUM(r.args.amount) FROM pay.COMPLETED AS r
-    WHERE r.args.customer == event.args.customer BEFORE event.step
-  REQUIRE total + event.args.amount <= env.limit
-  ON PASS ALLOW ON FAIL BLOCK ON MISSING BLOCK ON ERROR BLOCK
-}"#,
-    )
-    .unwrap();
-    let printed = Command::new(env!("CARGO_BIN_EXE_sensys"))
-        .arg("plan")
-        .arg(&source_path)
-        .output()
-        .unwrap();
-    assert!(printed.status.success(), "{}", stderr(&printed));
-    let report: serde_json::Value = serde_json::from_slice(&printed.stdout).unwrap();
-    assert_eq!(report["format"], "sensys.physical-plan.debug.v1");
-    assert!(report["physical"]["plan"]["incremental"].is_object());
-    assert!(!report["physical"]["plan"]["dataflow"][0]["nodes"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    assert_eq!(report["optimizer"]["termination"], "converged");
-    let plan = &report["physical"]["plan"];
-    assert_eq!(plan["states"].as_array().unwrap().len(), 1);
-    assert_eq!(plan["states"][0]["layout"]["kind"], "aggregates");
-    assert_eq!(plan["states"][0]["retention"], "summary_per_key");
-    assert_eq!(
-        plan["append"][0]["updates"][0]["action"],
-        "accumulate_count_sum_min_max"
-    );
-    assert!(plan["dataflow"][0]["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|node| node["algorithm"]["implementation"]["kind"] == "maintained_aggregate"));
-    let saved = Command::new(env!("CARGO_BIN_EXE_sensys"))
-        .arg("plan")
-        .arg(&source_path)
-        .arg("--out")
-        .arg(&output_path)
-        .output()
-        .unwrap();
-    assert!(saved.status.success(), "{}", stderr(&saved));
-    assert!(saved.stdout.is_empty());
-    assert_eq!(fs::read_to_string(output_path).unwrap(), stdout(&printed));
-}
-
-#[test]
-fn plan_rejects_invalid_source_without_creating_output() {
-    for (source, message) in [
-        ("tool a { args {} }".to_string(), "SENSYS"),
-        (
-            "SENSYS 1 POLICY p { WHEN missing.PROPOSED REQUIRE TRUE ON PASS ALLOW ON FAIL BLOCK }"
-                .into(),
-            "missing",
-        ),
-    ] {
-        let source_path = unique_temp_path("bad_plan.sensys");
-        let output_path = unique_temp_path("bad_plan.json");
-        fs::write(&source_path, source).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_sensys"))
-            .arg("plan")
-            .arg(&source_path)
-            .arg("--out")
-            .arg(&output_path)
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(stderr(&output).contains(message), "{}", stderr(&output));
-        assert!(output.stdout.is_empty());
-        assert!(!output_path.exists());
-    }
-}
-
 fn stdout(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-#[test]
-fn incremental_plan_stage_emits_deterministic_report_without_changing_default() {
-    let source = unique_temp_path("incremental.sensys");
-    let dest = unique_temp_path("incremental.json");
-    fs::write(&source, "SENSYS 1 TOOL pay { ARGS { amount: number } } POLICY p { WHEN pay.PROPOSED LET n = SELECT COUNT() FROM pay.COMPLETED AS r BEFORE event.step REQUIRE n < 3 ON PASS ALLOW ON FAIL BLOCK }").unwrap();
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_sensys"))
-            .arg("plan")
-            .arg(&source)
-            .args(args)
-            .output()
-            .unwrap()
-    };
-    let first = run(&["--stage", "incremental"]);
-    assert!(first.status.success(), "{}", stderr(&first));
-    let report: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
-    assert_eq!(report["format"], "sensys.incremental-plan.debug.v1");
-    assert!(!report["incremental"]["policies"][0]["functions"]
-        .as_object()
-        .unwrap()
-        .is_empty());
-    assert_eq!(first.stdout, run(&["--stage", "incremental"]).stdout);
-    let saved = run(&["--stage", "incremental", "--out", dest.to_str().unwrap()]);
-    assert!(saved.status.success());
-    assert!(saved.stdout.is_empty());
-    assert_eq!(fs::read_to_string(&dest).unwrap(), stdout(&first));
-    let default: serde_json::Value = serde_json::from_slice(&run(&[]).stdout).unwrap();
-    assert_eq!(default["format"], "sensys.physical-plan.debug.v1");
-    assert_eq!(run(&[]).stdout, run(&["--stage", "physical"]).stdout);
-    for args in [vec!["--stage"], vec!["--stage", "unknown"]] {
-        assert!(!run(&args).status.success());
-    }
 }
 
 #[test]
@@ -467,4 +349,32 @@ fn eval_replays_traces_from_source_or_artifact() {
     let bad_line = sensys().arg("eval").arg(&source).arg(&trace).output().unwrap();
     assert_eq!(bad_line.status.code(), Some(1));
     assert!(stderr(&bad_line).contains(":1: "), "{}", stderr(&bad_line));
+}
+
+#[test]
+fn explain_plan_says_how_each_query_runs() {
+    let source = unique_temp_path("explain.sensys");
+    fs::write(
+        &source,
+        "SENSYS 1\nTOOL pay { ARGS { user: string amount: number } RESULT {} }\nRUNTIME { MAX_LATENESS: 5s }\n\
+         POLICY cap { WHEN pay.PROPOSED\n\
+           LET spent = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p WHERE p.args.user == event.args.user\n\
+           LET recent = SELECT COUNT() FROM pay.FAILED AS p WITHIN 10s\n\
+           REQUIRE spent + recent <= 100 ON PASS ALLOW ON FAIL BLOCK }\n\
+         POLICY gate { WHEN pay.PROPOSED REQUIRE event.args.amount < 50 ON PASS ALLOW ON FAIL WARN }\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_sensys")).arg("explain-plan").arg(&source).output().unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "cap\n  spent\n    pay tool_completed: looked up by args.user; kept until the session closes\n    \
+         answered from running totals (sum) when no row can fault\n  recent\n    \
+         pay tool_failed: every row is read; kept for 15s behind the newest time\ngate\n  reads no history"
+    );
+
+    fs::write(&source, "SENSYS 1\nPOLICY").unwrap();
+    let bad = Command::new(env!("CARGO_BIN_EXE_sensys")).arg("explain-plan").arg(&source).output().unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(bad.stdout.is_empty());
 }

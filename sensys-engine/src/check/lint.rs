@@ -7,7 +7,7 @@ use super::source::Sources;
 use crate::core_ir::ir::{CoreExpr, CoreProgram, NodeId, Op, PathRoot, Rule};
 use crate::core_ir::tools::{declared_tools, matched_tool};
 use crate::diagnostic::closest;
-use crate::optimizer::reference::Value;
+use crate::core_ir::value::Value;
 use crate::core_ir::ir::{BinaryOpIr, LiteralIr};
 use std::collections::BTreeSet;
 

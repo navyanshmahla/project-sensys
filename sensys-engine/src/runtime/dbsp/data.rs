@@ -17,7 +17,7 @@
 //! Lengths and counts are `u32`, big-endian.
 
 use crate::core_ir::CoreEvent;
-use crate::optimizer::reference::{Exact, Value};
+use crate::core_ir::value::{Exact, Value};
 use feldera_macros::{IsNone, OrdRepr};
 use num_bigint::BigInt;
 use rkyv::{Archive, Serialize};

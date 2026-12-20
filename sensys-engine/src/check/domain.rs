@@ -1,7 +1,7 @@
 //! What a cube says about one variable, whether some value satisfies it, and
 //! that value (the witness).
-use crate::optimizer::reference::value::binary;
-use crate::optimizer::reference::{Exact, Value};
+use crate::core_ir::value::binary;
+use crate::core_ir::value::{Exact, Value};
 use crate::core_ir::ir::BinaryOpIr;
 use num_bigint::BigInt;
 

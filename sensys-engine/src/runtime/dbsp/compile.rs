@@ -30,7 +30,7 @@ use crate::core_ir::ir::{
     BinaryOpIr, CoreExpr, CoreProgram, FieldMatch, Node, NodeId, Op, PathRoot, Rule, Window,
 };
 use crate::core_ir::Registry;
-use crate::optimizer::reference::Exact;
+use crate::core_ir::value::Exact;
 use num_bigint::BigInt;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -255,4 +255,76 @@ fn closed(expr: &CoreExpr) -> bool {
         _ => {}
     });
     closed
+}
+
+/// A plain-text report of the plan: per policy and per `LET`, the rows it
+/// reads, how they are found and how long they are kept.
+pub(crate) fn explain(program: &CoreProgram, registry: &Registry) -> String {
+    use std::fmt::Write;
+    let plan = compile(program, registry);
+    let mut out = String::new();
+    for ((rule, uses), totals) in program.rules.iter().zip(&plan.rules).zip(&plan.totals) {
+        writeln!(out, "{}", rule.id).unwrap();
+        if rule.lets.is_empty() {
+            writeln!(out, "  reads no history").unwrap();
+        }
+        for binding in &rule.lets {
+            // The operators this let is made of.
+            let mut nodes = vec![binding.root];
+            let mut next = 0;
+            while let Some(id) = nodes.get(next).copied() {
+                next += 1;
+                if let Some(node) = rule.nodes.iter().find(|n| n.id == id) {
+                    nodes.extend(node.op.inputs());
+                }
+            }
+            writeln!(out, "  {}", binding.name).unwrap();
+            for scan in uses.iter().filter(|scan| nodes.contains(&scan.node)) {
+                let relation = &plan.relations[scan.relation];
+                let fields: Vec<String> = relation
+                    .matching
+                    .iter()
+                    .map(|m| match &m.value {
+                        crate::core_ir::ir::LiteralIr::String(text) => text.clone(),
+                        other => format!("{other:?}"),
+                    })
+                    .collect();
+                let found = match (&relation.path, &scan.probe) {
+                    (Some(path), Some(_)) => format!("looked up by {}", path.join(".")),
+                    _ => "every row is read".to_string(),
+                };
+                let kept = match &relation.retention {
+                    Retention::Forever => "kept until the session closes".to_string(),
+                    Retention::Steps(steps) => format!("kept for {steps} steps"),
+                    Retention::Nanos(nanos) => format!("kept for {} behind the newest time", duration(nanos)),
+                };
+                writeln!(out, "    {} {}: {found}; {kept}", fields.join(" "), relation.kind).unwrap();
+            }
+            for total in totals.iter().filter(|total| nodes.contains(&total.node)) {
+                let calls: Vec<&str> = total.calls.iter().map(|call| call.function.as_str()).collect();
+                writeln!(out, "    answered from running totals ({}) when no row can fault", calls.join(", ")).unwrap();
+            }
+        }
+    }
+    out
+}
+
+/// Nanoseconds as `1d 2h 3m 4s`, or as nanoseconds when not whole seconds.
+fn duration(nanos: &BigInt) -> String {
+    let second = BigInt::from(1_000_000_000u64);
+    let whole = nanos / &second;
+    let Ok(mut seconds) = u64::try_from(&whole) else {
+        return format!("{nanos}ns");
+    };
+    if &whole * &second != *nanos || seconds == 0 {
+        return format!("{nanos}ns");
+    }
+    let mut parts = Vec::new();
+    for (unit, size) in [("d", 86_400), ("h", 3_600), ("m", 60), ("s", 1)] {
+        if seconds >= size {
+            parts.push(format!("{}{unit}", seconds / size));
+            seconds %= size;
+        }
+    }
+    parts.join(" ")
 }

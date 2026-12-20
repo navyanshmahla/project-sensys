@@ -23,7 +23,7 @@ The intended project layout is a monorepo with three main packages:
 
 ```text
 project-sensys/
-  sensys-engine/   # Rust compiler: frontend, core IR, planner, optimizer
+  sensys-engine/   # Rust compiler, checker and runtime
   sensys-sdk/      # SDKs/adapters for agent frameworks
   sensys-llm/      # NL policy -> .sensys compiler assistant
   internal/        # Internal Mintlify docs site and design specs
@@ -63,6 +63,6 @@ kept so coding agents working directly in the repository get the same context.
 
 - `sensys-syntax.mdx`: the SenSys language (APL), syntax and semantics.
 - `sensys-examples.mdx`: concrete `.sensys` policies, compiled and planned.
-- `core-ir.mdx`: core IR, the canonical artifact, its extensions, and the internal plans.
-- `physical-benchmarks.mdx`: executor correctness and scaling methodology and results.
+- `core-ir.mdx`: core IR, the canonical artifact, and its extensions.
+- `runtime.mdx`: sessions, batch mode, the DBSP backend and checkpoints.
 - `testing/`: test strategy and mutation testing.

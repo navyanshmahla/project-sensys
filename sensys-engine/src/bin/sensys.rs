@@ -1,5 +1,5 @@
 use sensys_engine::{
-    render_diagnostics, sha256_hex, Compiled, LoweringContext, PlanStage, Runtime, TraceReport,
+    render_diagnostics, sha256_hex, Compiled, LoweringContext, Runtime, TraceReport,
 };
 use std::env;
 use std::fs;
@@ -26,7 +26,7 @@ fn run() -> Result<i32, String> {
 
     match command.as_str() {
         "compile" => compile(args.collect()),
-        "plan" => plan(args.collect()).map(|_| 0),
+        "explain-plan" => explain_plan(args.collect()),
         "hash" => hash(args.collect()).map(|_| 0),
         "check" => check(args.collect()),
         "eval" => eval(args.collect()),
@@ -302,57 +302,24 @@ fn compile(args: Vec<String>) -> Result<i32, String> {
     Ok(0)
 }
 
-fn plan(args: Vec<String>) -> Result<(), String> {
-    let mut input = None;
-    let mut output = None;
-    let mut stage = "physical".to_string();
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--stage" => {
-                index += 1;
-                stage = value_arg(&args, index, "--stage")?;
-                if !matches!(stage.as_str(), "physical" | "incremental") {
-                    return Err(format!(
-                        "unknown plan stage `{stage}`; expected `physical` or `incremental`"
-                    ));
-                }
-            }
-            "--out" | "-o" => {
-                index += 1;
-                output = Some(PathBuf::from(value_arg(&args, index, "--out")?));
-            }
-            value if value.starts_with('-') => {
-                return Err(format!("unknown option `{value}`\n\n{}", usage()));
-            }
-            value => {
-                if input.is_some() {
-                    return Err(format!("unexpected argument `{value}`\n\n{}", usage()));
-                }
-                input = Some(PathBuf::from(value));
-            }
-        }
-        index += 1;
-    }
-    let input = input.ok_or_else(usage)?;
+/// Prints how the incremental backend runs each query of a program.
+fn explain_plan(args: Vec<String>) -> Result<i32, String> {
+    let [input] = args.as_slice() else {
+        return Err(usage());
+    };
+    let input = PathBuf::from(input);
     let source = fs::read_to_string(&input)
         .map_err(|err| format!("failed to read `{}`: {err}", input.display()))?;
-    let stage = if stage == "incremental" { PlanStage::Incremental } else { PlanStage::Physical };
     let ctx = LoweringContext {
         policy_bundle_id: infer_bundle_id(&input),
         version: "0.1.0".into(),
         environment_id: "default".into(),
     };
-    let report = Compiled::from_source(&source, ctx)
-        .map_err(|e| e.to_string())?
-        .plan_debug_json(stage)?;
-    if let Some(output) = output {
-        fs::write(&output, report)
-            .map_err(|err| format!("failed to write `{}`: {err}", output.display()))?;
-    } else {
-        println!("{}", String::from_utf8_lossy(&report));
-    }
-    Ok(())
+    let Some(compiled) = compile_or_report(&source, &input, ctx) else {
+        return Ok(1);
+    };
+    print!("{}", compiled.explain_plan());
+    Ok(0)
 }
 
 fn hash(args: Vec<String>) -> Result<(), String> {
@@ -402,7 +369,7 @@ fn usage() -> String {
     r#"Usage:
   sensys compile <path.sensys> [--format json|cbor] [--out compiled.json|compiled.sensysc] [--bundle-id id] [--version version] [--environment-id id] [--print-hash] [--deny-warnings]
   sensys hash <artifact>
-  sensys plan <path.sensys> [--stage physical|incremental] [--out plan.json]
+  sensys explain-plan <path.sensys>
   sensys check <path.sensys> [--format text|json]
   sensys eval <path.sensys|artifact.json> <trace.jsonl>... [--env env.json] [--format text|json] [--max-examples n] [--backend reference|dbsp]
 
@@ -415,7 +382,7 @@ Defaults:
 Notes:
   compile writes the core IR artifact (format sensys.core.v1).
   cbor output is canonical CBOR and requires --out.
-  plan compiles SENSYS 1 into an unstable physical-plan debug report; it does not execute events.
+  explain-plan prints what the incremental runtime keeps for each query; the wording is not stable.
   errors are printed to stderr with the source line and suggestions; they exit 1.
   compile prints policy warnings (dead, covered, never-passing, never-failing, conflicting or duplicate
   policies; unguarded tools, unknown agents, unused lets) to stderr; with --deny-warnings it exits 1

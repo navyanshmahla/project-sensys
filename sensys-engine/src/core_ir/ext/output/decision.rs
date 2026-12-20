@@ -2,7 +2,7 @@
 //! severe emitted value wins; with none emitted, the declared default.
 
 use crate::core_ir::ext::{CombineProps, OutputKind};
-use crate::optimizer::reference::Value;
+use crate::core_ir::value::Value;
 use crate::core_ir::ir::{DecisionIr, TypeIr};
 
 pub(crate) struct Decision;

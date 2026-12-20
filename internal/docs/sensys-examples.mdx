@@ -5,10 +5,11 @@ description: "Policy examples in the SenSys language, each compiled and planned 
 
 # SenSys Examples
 
-Every example here compiles with `sensys compile` and plans with `sensys plan`
-against the current engine. They share one set of declarations; each section
-shows one policy. The "Planner keeps" line is the state layout chosen by the
-physical planner, which is what bounds memory per decision.
+Every example here compiles with `sensys compile` against the current engine.
+They share one set of declarations; each section shows one policy. The
+"Engine keeps" line is what `sensys explain-plan` reports for it: the rows the
+[DBSP backend](/docs/runtime#the-dbsp-backend) stores, how a decision finds
+them, and for how long.
 
 See [SenSys Language](/docs/sensys-syntax) for the full syntax.
 
@@ -63,7 +64,7 @@ POLICY refund_requires_verification {
 }
 ```
 
-Planner keeps: `latest_rows`: only the newest matching verification per key is kept.
+Engine keeps: completed verifications, looked up by `args.case_id`, until the session closes.
 
 ## High-Value Refund Needs Compliance Approval
 
@@ -88,7 +89,7 @@ POLICY high_value_refund_requires_compliance {
 }
 ```
 
-Planner keeps: `latest_rows`.
+Engine keeps: completed approvals, looked up by `metadata.agent_id`, until the session closes.
 
 ## Prevent Duplicate Refund
 
@@ -109,7 +110,7 @@ POLICY prevent_duplicate_refund {
 }
 ```
 
-Planner keeps: `hash_rows`: completed refunds indexed by case ID.
+Engine keeps: completed refunds, looked up by `args.case_id`, until the session closes.
 
 ## Daily Refund Cap per Customer
 
@@ -130,7 +131,7 @@ POLICY daily_refund_cap {
 }
 ```
 
-Planner keeps: `windowed_aggregates`: a running sum per customer over the window. With `MAX_LATENESS` set, rows older than the window plus 30s are dropped.
+Engine keeps: completed refunds, looked up by `args.customer_id`. On its own this policy keeps them for the window plus `MAX_LATENESS` (1d 30s); together with `refund_cooldown`, which reads the same rows without a window, they are kept until the session closes.
 
 ## Rate Limit and Failure Circuit Breaker
 
@@ -157,7 +158,7 @@ POLICY refund_rate_and_failure_breaker {
 }
 ```
 
-Planner keeps: Two `windowed_aggregates` states: one time window, one step window.
+Engine keeps: completed refunds for 1d 30s (every row is read: there is no key), and failed refunds, looked up by `args.customer_id`, for 8 steps.
 
 ## Refund Cooldown
 
@@ -178,7 +179,7 @@ POLICY refund_cooldown {
 }
 ```
 
-Planner keeps: `latest_rows`.
+Engine keeps: completed refunds, looked up by `args.customer_id`, until the session closes.
 
 ## Join, Group and Quantify
 
@@ -208,4 +209,4 @@ POLICY verified_refunds_per_customer {
 }
 ```
 
-Planner keeps: Two `ordered_rows` states, one per joined stream.
+Engine keeps: completed refunds and completed verifications for 1d 30s. A join has no key yet, so every kept row is read.

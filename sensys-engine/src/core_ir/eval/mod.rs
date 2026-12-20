@@ -16,8 +16,8 @@ mod query;
 use super::error;
 use super::ext::Registry;
 use super::ir::*;
-use crate::optimizer::reference::value::literal;
-use crate::optimizer::reference::{EvalResult, Fault, Outcome, Value};
+use crate::core_ir::value::literal;
+use crate::core_ir::value::{EvalResult, Fault, Outcome, Value};
 use num_bigint::BigInt;
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -11,9 +11,13 @@
 //! | `tool_completed` | same                                           | args, result    |
 //! | `tool_failed`    | same                                           | args, error?    |
 
-use super::eval::{CoreEvent, CoreInput};
+use super::eval::CoreEvent;
+#[cfg(test)]
+use super::eval::CoreInput;
 use super::ir::{EventKindDecl, EventVariant, FieldMatch, Op, Trigger, Window};
-use crate::optimizer::reference::{Event, EventStatus, Input, Value};
+use crate::core_ir::value::Value;
+#[cfg(test)]
+use crate::oracle::{Event, EventStatus, Input};
 use crate::core_ir::ir::{FieldSchemaIr, LiteralIr, TypeIr};
 use crate::logical_plan::ir::{ToolSchemaIr};
 use num_bigint::BigInt;
@@ -221,6 +225,7 @@ pub(crate) fn tool_event(
 
 /// A tool-call input as core IR: earlier events become log entries; the
 /// decided event is always a proposal.
+#[cfg(test)]
 pub(crate) fn tool_input(input: &Input) -> CoreInput {
     CoreInput {
         event: core_event(&input.event, true),
@@ -233,6 +238,7 @@ pub(crate) fn tool_input(input: &Input) -> CoreInput {
     }
 }
 
+#[cfg(test)]
 fn core_event(event: &Event, decided: bool) -> CoreEvent {
     let status = match event.status {
         EventStatus::Proposed => ToolStatus::Proposed,

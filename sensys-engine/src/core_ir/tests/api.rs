@@ -6,7 +6,7 @@ use crate::core_ir::io::{decode_input, encode_evaluation, Decoded};
 use crate::core_ir::tools::tool_input;
 use crate::core_ir::{decide, CoreProgram, Registry};
 use crate::frontend::{parse_sensys, validate_sensys, LoweringContext};
-use crate::optimizer::reference::{Event, EventStatus, Input, Value};
+use crate::oracle::{Event, EventStatus, Input, Value};
 use serde_json::{json, Map, Value as Json};
 
 fn ctx() -> LoweringContext {

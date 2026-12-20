@@ -13,9 +13,9 @@ after it is internal and rebuilt from it.
 
 ```text
 .sensys ─▶ parse ─▶ check ─▶ lower ─▶ core IR                (canonical artifact)
-                                        │
-                                        ▼
-           logical plan ─▶ optimizer ─▶ incremental plan ─▶ physical plan
+Python  ─▶ draft ─────────────────────▶  │
+                                         ▼
+                      runtime: reference backend, or the DBSP backend
                                                            (internal, rebuilt)
 ```
 
@@ -130,8 +130,8 @@ a new kind.
 
 ## Semantics
 
-The reference evaluator, `core_ir/eval/`, defines what a program means. The
-optimizer's rewrites and every executor are tested against it.
+The reference evaluator, `core_ir/eval/`, defines what a program means. Every
+runtime backend is tested against it.
 
 - Numbers are exact rationals. Time is exact nanoseconds.
 - Reading an absent value is MISSING. A type error, division by zero, or a
@@ -300,27 +300,21 @@ lowers to (types and origins omitted):
 
 The program lists `requires: [output decision v1, aggregate sum v1]`.
 
-## Internal Plans
+## How a Program Runs
 
-These are not artifacts and have no stability guarantee. `sensys plan` prints
-them as debug JSON.
+Nothing below the artifact is stored or stable. A [runtime](/docs/runtime)
+loads the artifact and builds what it needs from it.
 
-- **Logical plan** (`logical_plan/`, built by `core_ir/plan.rs`): core IR as a
-  deterministic DAG of relational operators. The planners support tool-event
-  programs with one `decision` output.
-- **Optimizer** (`optimizer/`): rewrite rules applied in a fixed order until
-  nothing changes (constant folding, dead-work removal, filter pushdown,
-  pruning, specialization, subplan sharing). Rewrites never skip a
-  computation that could fail. A test-only logical-plan evaluator
-  (`optimizer/reference/`) is checked against the core evaluator.
-- **Incremental plan** (`incremental_plan/`, `incremental_algebra/`): how each
-  operator is updated per appended event instead of recomputed.
-- **Physical plan** (`physical_plan/`): concrete access paths (hash lookup,
-  time range, indexed join), state layouts (`latest_rows`, `hash_rows`,
-  `ordered_rows`, `aggregates`, `windowed_aggregates`) and retention.
-  `validate_physical_plan` rebuilds the plan and compares, so a stored plan
-  can always be checked against its program.
+- **Reference backend** (`runtime/reference.rs`): keeps each session's log
+  and runs `core_ir/eval` over all of it on every decision. It is the
+  definition the other backend is tested against.
+- **DBSP backend** (`runtime/dbsp/`): keeps the rows each query reads, filed
+  by key and dropped when they leave every window, and keeps running totals
+  for keyed sums and counts. A decision still ends in `core_ir/eval`; each
+  scan is only handed fewer rows. `sensys explain-plan` prints what it keeps
+  for a program.
 
-The executor for physical plans is currently test-only
-(`physical_plan/test_executor`). The production runtime that admits events
-and decides proposals is not built yet.
+The engine used to have its own logical, incremental and physical plans with
+a test-only executor. They were removed when the DBSP backend replaced them.
+What remains of them is `src/oracle/`, the old logical-plan evaluator, kept
+only in tests as a second implementation to compare `core_ir/eval` against.

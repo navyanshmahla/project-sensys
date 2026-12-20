@@ -23,7 +23,6 @@
               "docs/core-ir",
               "docs/python-sdk",
               "docs/runtime",
-              "docs/physical-benchmarks",
               "docs/testing/strategy",
               "docs/testing/mutation-testing",
               "docs/ai-agents"

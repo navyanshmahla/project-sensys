@@ -1,18 +1,5 @@
-//! Shared policies, synthetic events and compilation for executor tests.
-//! Event shapes match the earlier stress harness so counted work stays comparable.
-use super::{
-    ir::PhysicalProgramPlan,
-    planner::{build_physical_plan, PlanningMode},
-    validate::validate_physical_plan,
-};
-use crate::incremental_plan::build_incremental_plan;
-use crate::core_ir::plan::to_logical;
-use crate::optimizer::{
-    reference::{Event, EventStatus, Input, Value},
-    search::{optimize, OptimizerOptions},
-};
-use crate::core_ir::CoreProgram;
-use crate::{frontend::compile_sensys_core, LoweringContext};
+//! Shared policies and synthetic events for the parity and round-trip tests.
+use crate::oracle::{Event, EventStatus, Input, Value};
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
@@ -81,24 +68,6 @@ pub(crate) fn policy(body: &str) -> String {
         "{SCHEMA}
 POLICY generated {{ WHEN send_payment.PROPOSED {body} ON PASS ALLOW ON FAIL BLOCK ON MISSING WARN ON ERROR REQUIRE_HUMAN_APPROVAL }}"
     )
-}
-
-pub(crate) fn compile(text: &str) -> (CoreProgram, PhysicalProgramPlan) {
-    let ir = compile_sensys_core(
-        text,
-        LoweringContext {
-            policy_bundle_id: "fixture".into(),
-            version: "2".into(),
-            environment_id: "synthetic".into(),
-        },
-    )
-    .unwrap();
-    let logical = to_logical(&ir).unwrap();
-    let optimized = optimize(&logical, &OptimizerOptions::default()).unwrap();
-    let incremental = build_incremental_plan(&optimized.alternatives.last().unwrap().plan).unwrap();
-    let plan = build_physical_plan(&incremental).unwrap().plan;
-    validate_physical_plan(&incremental, &plan, PlanningMode::Standard).unwrap();
-    (ir, plan)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

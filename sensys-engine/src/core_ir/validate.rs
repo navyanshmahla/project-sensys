@@ -11,7 +11,7 @@
 
 use super::ext::Registry;
 use super::ir::*;
-use crate::optimizer::reference::value::literal;
+use crate::core_ir::value::literal;
 use crate::core_ir::ir::{FieldSchemaIr, LiteralIr, TypeIr};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

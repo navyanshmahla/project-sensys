@@ -5,7 +5,7 @@ use crate::core_ir::eval::admit::{conforms, Malformed, Tip};
 use crate::core_ir::tools::{tool_event, ToolStatus};
 use crate::core_ir::{decide, CoreInput, Registry};
 use crate::frontend::LoweringContext;
-use crate::optimizer::reference::Value;
+use crate::core_ir::value::Value;
 use std::collections::BTreeMap;
 
 fn program() -> crate::core_ir::CoreProgram {

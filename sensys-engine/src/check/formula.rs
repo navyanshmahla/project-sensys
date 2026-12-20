@@ -1,7 +1,7 @@
 //! Formulas in disjunctive normal form over variable constraints, with a hard
 //! size cap so every question is answered in bounded, deterministic time.
 use super::domain::{solve, CmpOp, Constraints, VarType, Witness};
-use crate::optimizer::reference::Value;
+use crate::core_ir::value::Value;
 use std::collections::BTreeMap;
 
 /// Most cubes a formula may hold. Past it, an expression becomes opaque and a

@@ -5,8 +5,8 @@
 //! four, which can only hide warnings, never add them.
 use super::domain::{CmpOp, VarType};
 use super::formula::{Dnf, Lit, Res, Var, VarInfo, VarKey, Vars};
-use crate::optimizer::reference::value::{binary, literal, unary};
-use crate::optimizer::reference::Value;
+use crate::core_ir::value::{binary, literal, unary};
+use crate::core_ir::value::Value;
 use crate::core_ir::ir::{CoreExpr, PathRoot};
 use crate::core_ir::ir::{BinaryOpIr, FieldSchemaIr, TypeIr, UnaryOpIr};
 
@@ -229,9 +229,9 @@ fn resolve(fields: &[FieldSchemaIr], segments: &[String]) -> Option<(VarType, bo
 /// A constant expression's value, evaluated exactly as the reference does;
 /// `None` when the expression reads anything.
 pub(crate) fn fold(e: &CoreExpr) -> Option<Result<Value, Res>> {
-    let fault = |f: crate::optimizer::reference::Fault| match f {
-        crate::optimizer::reference::Fault::Missing => Res::M,
-        crate::optimizer::reference::Fault::Error(_) => Res::E,
+    let fault = |f: crate::core_ir::value::Fault| match f {
+        crate::core_ir::value::Fault::Missing => Res::M,
+        crate::core_ir::value::Fault::Error(_) => Res::E,
     };
     Some(match e {
         CoreExpr::Literal { value } => literal(value).map_err(fault),
