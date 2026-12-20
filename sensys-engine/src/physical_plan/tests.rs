@@ -2,8 +2,9 @@ use super::{
     ir::*,
     planner::{PhysicalPlanningError, PhysicalPlanningResult, PlanningMode},
 };
-use crate::logical_plan::{ir::*, planner::build_logical_plan};
-use crate::{compile_sensys_source, LoweringContext};
+use crate::logical_plan::ir::*;
+use crate::core_ir::plan::to_logical;
+use crate::{frontend::compile_sensys_core, LoweringContext};
 use proptest::prelude::*;
 
 fn build_physical_plan(
@@ -32,12 +33,12 @@ fn validate_physical_plan(
 }
 
 fn logical(body: &str) -> LogicalProgramPlan {
-    let ir = compile_sensys_source(&format!(r#"SENSYS 1
+    let ir = compile_sensys_core(&format!(r#"SENSYS 1
 TOOL observe {{ ARGS {{ customer: string amount: number note: number? }} RESULT {{ ok: boolean }} }}
 TOOL pay {{ ARGS {{ customer: string amount: number }} RESULT {{}} }}
 ENV {{ limit: number }}
 POLICY p {{ WHEN pay.PROPOSED {body} ON PASS ALLOW ON FAIL BLOCK ON MISSING WARN ON ERROR REQUIRE_HUMAN_APPROVAL }}"#), LoweringContext { policy_bundle_id: "physical".into(), version: "2".into(), environment_id: "test".into() }).unwrap();
-    build_logical_plan(&ir).unwrap()
+    to_logical(&ir).unwrap()
 }
 
 fn checked(body: &str) -> PhysicalProgramPlan {

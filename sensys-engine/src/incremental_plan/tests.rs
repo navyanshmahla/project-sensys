@@ -2,13 +2,15 @@ use super::test_support::Harness;
 use super::*;
 use crate::incremental_algebra::ir::{Demand, Recipe};
 use crate::incremental_algebra::test_support::Data;
-use crate::logical_plan::{ir::*, planner::build_logical_plan};
+use crate::logical_plan::ir::*;
+use crate::core_ir::plan::to_logical;
 use crate::optimizer::{
-    reference::{evaluate_ir, evaluate_plan_binding, Event, EventStatus, Input, Value},
+    reference::{evaluate_plan_binding, Event, EventStatus, Input, Value},
     search::{optimize, OptimizerOptions},
 };
-use crate::policy_ir::CompiledPolicyProgramIr;
-use crate::{compile_sensys_source, LoweringContext};
+use crate::core_ir::CoreProgram;
+use crate::{frontend::compile_sensys_core, LoweringContext};
+use crate::core_ir::tests::oracle::evaluate_core;
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,9 +31,9 @@ fn source(body: &str) -> String {
     ON PASS ALLOW ON FAIL BLOCK ON MISSING WARN ON ERROR REQUIRE_HUMAN_APPROVAL }}")
 }
 
-fn compile(text: &str, optimized: bool) -> (CompiledPolicyProgramIr, ir::IncrementalDataflowPlan) {
-    let ir = compile_sensys_source(text, context()).unwrap();
-    let logical = build_logical_plan(&ir).unwrap();
+fn compile(text: &str, optimized: bool) -> (CoreProgram, ir::IncrementalDataflowPlan) {
+    let ir = compile_sensys_core(text, context()).unwrap();
+    let logical = to_logical(&ir).unwrap();
     let logical = if optimized {
         optimize(&logical, &OptimizerOptions::default())
             .unwrap()
@@ -118,10 +120,9 @@ fn input(rows: &[(i64, i64, bool)]) -> Input {
     }
 }
 
-fn check(harness: &mut Harness, ir: &CompiledPolicyProgramIr, input: &Input) {
+fn check(harness: &mut Harness, ir: &CoreProgram, input: &Input) {
     harness.advance(input);
-    let oracle = evaluate_ir(ir, input);
-    crate::core_ir::tests::parity::assert_parity(ir, input);
+    let oracle = evaluate_core(ir, input);
     assert_eq!(
         harness.outcomes(),
         oracle
@@ -221,7 +222,7 @@ fn lazy_bindings_preserve_presence_value_and_short_circuit_demands() {
             h.advance(&inp);
             assert_eq!(
                 h.outcomes(),
-                evaluate_ir(&ir, &inp)
+                evaluate_core(&ir, &inp)
                     .policies
                     .iter()
                     .map(|p| (p.outcome, p.decision))
@@ -316,13 +317,13 @@ fn debug_serialization_is_repeatable_and_leaves_canonical_ir_unchanged() {
         "LET rows = SELECT COUNT() FROM debit.COMPLETED AS r BEFORE event.step REQUIRE rows < 5",
     );
     let before =
-        crate::to_canonical_cbor(&compile_sensys_source(&text, context()).unwrap()).unwrap();
+        crate::to_canonical_cbor(&compile_sensys_core(&text, context()).unwrap()).unwrap();
     let a = debug::compile_incremental_plan_debug_json(&text, context()).unwrap();
     let b = debug::compile_incremental_plan_debug_json(&text, context()).unwrap();
     assert_eq!(a, b);
     assert_eq!(
         before,
-        crate::to_canonical_cbor(&compile_sensys_source(&text, context()).unwrap()).unwrap()
+        crate::to_canonical_cbor(&compile_sensys_core(&text, context()).unwrap()).unwrap()
     );
     assert!(debug::compile_incremental_plan_debug_json("tool a { args {} }", context()).is_err());
 }
@@ -412,7 +413,7 @@ fn function_bindings_are_not_eager_inputs_and_faults_are_not_append_work() {
     h.advance(&inp);
     assert_eq!(
         h.outcomes(),
-        evaluate_ir(&ir, &inp)
+        evaluate_core(&ir, &inp)
             .policies
             .iter()
             .map(|p| (p.outcome, p.decision))
@@ -470,7 +471,7 @@ fn demand_order_is_independent_even_after_projection_fault() {
         );
         assert_eq!(
             h.outcomes(),
-            evaluate_ir(&ir, &input(&[(1, 0, true)]))
+            evaluate_core(&ir, &input(&[(1, 0, true)]))
                 .policies
                 .iter()
                 .map(|p| (p.outcome, p.decision))

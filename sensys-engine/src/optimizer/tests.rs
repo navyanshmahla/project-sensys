@@ -4,17 +4,16 @@ use super::{
     rewrite::RuleId,
     search::{optimize, OptimizerOptions, SearchMode, Termination},
 };
-use crate::policy_ir::*;
-use crate::{
-    compile_sensys_source,
-    logical_plan::{ir::*, planner::build_logical_plan},
-    LoweringContext,
-};
+use crate::core_ir::{plan::to_logical, CoreProgram};
+use crate::frontend::compile_sensys_core;
+use crate::logical_plan::ir::*;
+use crate::LoweringContext;
+use crate::core_ir::tests::oracle::evaluate_core;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
-pub(super) fn contract(body: &str) -> CompiledPolicyProgramIr {
-    compile_sensys_source(&format!(r#"SENSYS 1
+pub(super) fn contract(body: &str) -> CoreProgram {
+    compile_sensys_core(&format!(r#"SENSYS 1
 TOOL observe {{ ARGS {{ customer: string amount: number note: number? }} RESULT {{ ok: boolean }} }}
 TOOL pay {{ ARGS {{ customer: string amount: number }} RESULT {{}} }}
 ENV {{ limit: number }}
@@ -69,15 +68,14 @@ fn input(amounts: &[i64]) -> Input {
 }
 
 fn assert_equivalent(
-    ir: &CompiledPolicyProgramIr,
+    ir: &CoreProgram,
     input: &Input,
     options: &OptimizerOptions,
 ) -> super::search::OptimizationResult {
-    let plan = build_logical_plan(ir).unwrap();
-    let expected = evaluate_ir(ir, input);
+    let plan = to_logical(ir).unwrap();
+    let expected = evaluate_core(ir, input);
     let logical = evaluate_plan(&plan, input);
     assert_eq!(expected, logical, "PolicyIR and logical oracle disagree");
-    crate::core_ir::tests::parity::assert_parity(ir, input);
     let result = optimize(&plan, options).unwrap();
     for alternative in &result.alternatives {
         let actual = evaluate_plan(&alternative.plan, input);
@@ -145,7 +143,7 @@ fn existence_is_lazy_and_value_demands_surface_errors() {
     ] {
         let ir = contract(body);
         let result = assert_equivalent(&ir, &data, &OptimizerOptions::default());
-        let evaluation = evaluate_ir(&ir, &data);
+        let evaluation = evaluate_core(&ir, &data);
         assert_eq!(evaluation.policies[0].outcome, outcome, "{body}");
         for alternative in &result.alternatives {
             assert_eq!(evaluate_plan(&alternative.plan, &data).policies[0].outcome, outcome, "{body}");
@@ -170,7 +168,7 @@ fn lazy_bindings_and_boolean_guards_preserve_failure_order() {
 
 #[test]
 fn search_is_deterministic_bounded_and_keeps_baseline() {
-    let plan = build_logical_plan(&contract(
+    let plan = to_logical(&contract(
         "LET unused = SELECT COUNT() FROM observe.COMPLETED AS r REQUIRE 1 + 2 == 3",
     ))
     .unwrap();
@@ -203,7 +201,7 @@ fn search_is_deterministic_bounded_and_keeps_baseline() {
 
 #[test]
 fn fixed_point_yields_one_fully_simplified_plan() {
-    let plan = build_logical_plan(&contract(
+    let plan = to_logical(&contract(
         "LET unused = SELECT COUNT() FROM observe.COMPLETED AS r LET rows = SELECT FIRST r.args.amount FROM observe.COMPLETED AS r WHERE TRUE REQUIRE rows EXISTS AND 1 + 2 == 3",
     ))
     .unwrap();
@@ -264,7 +262,7 @@ fn row_presence_does_not_depend_on_value_cache_or_requirement_order() {
                     "REQUIRE [b] EXISTS REQUIRE b EXISTS REQUIRE [b] EXISTS REQUIRE b EXISTS",
                 ] {
                     let ir = contract(&format!("LET b = SELECT {mode} {projection} FROM observe.COMPLETED AS r {requirements}"));
-                    let result = evaluate_ir(&ir, &data);
+                    let result = evaluate_core(&ir, &data);
                     assert_eq!(
                         result.policies[0].outcome,
                         if nonempty {
@@ -301,13 +299,13 @@ fn presence_reads_do_not_hide_later_demanded_errors_or_scalar_missing() {
         let binding =
             format!("LET b = SELECT {mode} 1 / r.args.amount FROM observe.COMPLETED AS r");
         let lazy = contract(&format!("{binding} REQUIRE b EXISTS REQUIRE b EXISTS"));
-        assert_eq!(evaluate_ir(&lazy, &data).policies[0].outcome, Outcome::Pass);
+        assert_eq!(evaluate_core(&lazy, &data).policies[0].outcome, Outcome::Pass);
         for requirements in [
             "REQUIRE b EXISTS REQUIRE [b] EXISTS",
             "REQUIRE [b] EXISTS REQUIRE b EXISTS",
         ] {
             let ir = contract(&format!("{binding} {requirements}"));
-            assert_eq!(evaluate_ir(&ir, &data).policies[0].outcome, Outcome::Error);
+            assert_eq!(evaluate_core(&ir, &data).policies[0].outcome, Outcome::Error);
             assert_equivalent(&ir, &data, &OptimizerOptions::default());
         }
     }
@@ -319,7 +317,7 @@ fn presence_reads_do_not_hide_later_demanded_errors_or_scalar_missing() {
             "LET b = SELECT MIN(r.args.amount) FROM observe.COMPLETED AS r {requirements}"
         ));
         let data = input(&[]);
-        let result = evaluate_ir(&ir, &data);
+        let result = evaluate_core(&ir, &data);
         assert_eq!(result.policies[0].outcome, Outcome::Pass);
         assert_eq!(result.policies[0].binding_presence["b"], Ok(false));
         assert_eq!(result.policies[0].binding_evaluations["b"], 1);
@@ -327,7 +325,7 @@ fn presence_reads_do_not_hide_later_demanded_errors_or_scalar_missing() {
     }
     let ir = contract("LET b = SELECT 1 / COUNT() FROM observe.COMPLETED AS r REQUIRE b EXISTS");
     assert_eq!(
-        evaluate_ir(&ir, &input(&[])).policies[0].outcome,
+        evaluate_core(&ir, &input(&[])).policies[0].outcome,
         Outcome::Error
     );
     assert_equivalent(&ir, &input(&[]), &OptimizerOptions::default());
@@ -341,7 +339,7 @@ fn backward_demand_preserves_mixed_and_scalar_value_obligations() {
         ("LET b = SELECT FIRST r.args.note FROM observe.COMPLETED AS r REQUIRE [b] EXISTS REQUIRE b EXISTS", true),
         ("LET b = SELECT 1 / COUNT() FROM observe.COMPLETED AS r REQUIRE b EXISTS", true),
     ] {
-        let plan = build_logical_plan(&contract(body)).unwrap();
+        let plan = to_logical(&contract(body)).unwrap();
         let facts = analyze(&plan).unwrap();
         let project = plan.bundle.policies[0].nodes.iter().find(|n| matches!(n.operator, LogicalOperator::Project { .. })).unwrap();
         let fact = &facts.policies[0].nodes[project.id.0 as usize];
@@ -353,7 +351,7 @@ fn backward_demand_preserves_mixed_and_scalar_value_obligations() {
 #[test]
 fn different_rule_orders_can_produce_distinct_equivalent_fixed_points() {
     let ir = contract("LET a = SELECT FIRST r.args.amount FROM observe.COMPLETED AS r LET b = SELECT FIRST r.args.customer FROM observe.COMPLETED AS r REQUIRE a > 0 REQUIRE b == \"c\"");
-    let plan = build_logical_plan(&ir).unwrap();
+    let plan = to_logical(&ir).unwrap();
     let canonical = optimize(&plan, &OptimizerOptions::default()).unwrap();
     let mut options = OptimizerOptions::default();
     options.rules.reverse();
@@ -366,7 +364,7 @@ fn different_rule_orders_can_produce_distinct_equivalent_fixed_points() {
     );
     for values in [vec![], vec![0], vec![3], vec![-2, 4]] {
         let data = input(&values);
-        let expected = evaluate_ir(&ir, &data);
+        let expected = evaluate_core(&ir, &data);
         for result in [&canonical, &reverse] {
             assert_eq!(
                 evaluate_plan(&result.alternatives.last().unwrap().plan, &data).decision,
@@ -378,7 +376,7 @@ fn different_rule_orders_can_produce_distinct_equivalent_fixed_points() {
 
 #[test]
 fn every_admitted_candidate_reaches_physical_planning_without_cost_pruning() {
-    let plan = build_logical_plan(&contract("LET rows = SELECT FIRST r.args.amount FROM observe.COMPLETED AS r WHERE TRUE REQUIRE rows EXISTS AND 1 + 2 == 3")).unwrap();
+    let plan = to_logical(&contract("LET rows = SELECT FIRST r.args.amount FROM observe.COMPLETED AS r WHERE TRUE REQUIRE rows EXISTS AND 1 + 2 == 3")).unwrap();
     let options = OptimizerOptions {
         mode: SearchMode::Explore,
         rules: vec![
@@ -441,7 +439,7 @@ fn every_admitted_candidate_reaches_physical_planning_without_cost_pruning() {
 #[test]
 fn incremental_preparation_separates_static_clauses_from_proposed_and_environment_inputs() {
     use super::incremental::{InputClass, KeyProbe, StateCandidate};
-    let plan = build_logical_plan(&contract("LET total = SELECT SUM(r.args.amount) FROM observe.COMPLETED AS r WHERE r.result.ok == TRUE AND r.args.customer == event.args.customer AND r.args.amount < env.limit WITHIN 3 STEPS REQUIRE total < event.args.amount")).unwrap();
+    let plan = to_logical(&contract("LET total = SELECT SUM(r.args.amount) FROM observe.COMPLETED AS r WHERE r.result.ok == TRUE AND r.args.customer == event.args.customer AND r.args.amount < env.limit WITHIN 3 STEPS REQUIRE total < event.args.amount")).unwrap();
     let result = optimize(
         &plan,
         &OptimizerOptions {
@@ -505,7 +503,7 @@ fn incremental_preparation_separates_static_clauses_from_proposed_and_environmen
 #[test]
 fn incremental_join_keys_resolve_distinct_streams_and_each_window() {
     use super::incremental::{KeyProbe, StateCandidate};
-    let plan = build_logical_plan(&contract("LET rows = SELECT ALL a.args.amount FROM observe.COMPLETED AS a JOIN observe.COMPLETED AS b ON a.args.customer == b.args.customer WITHIN 15m REQUIRE rows EXISTS")).unwrap();
+    let plan = to_logical(&contract("LET rows = SELECT ALL a.args.amount FROM observe.COMPLETED AS a JOIN observe.COMPLETED AS b ON a.args.customer == b.args.customer WITHIN 15m REQUIRE rows EXISTS")).unwrap();
     let result = optimize(&plan, &OptimizerOptions::default()).unwrap();
     for candidate in &result.alternatives {
         let nodes = &candidate.incremental.policies[0].nodes;
@@ -529,7 +527,7 @@ fn access_keys_do_not_cross_disjunctions_or_remove_failure_obligations() {
         "r.args.customer == event.args.customer OR r.args.amount > 0",
         "NOT (r.args.customer == event.args.customer)",
     ] {
-        let plan = build_logical_plan(&contract(&format!("LET rows = SELECT ALL r.args.amount FROM observe.COMPLETED AS r WHERE {predicate} REQUIRE rows EXISTS"))).unwrap();
+        let plan = to_logical(&contract(&format!("LET rows = SELECT ALL r.args.amount FROM observe.COMPLETED AS r WHERE {predicate} REQUIRE rows EXISTS"))).unwrap();
         let result = optimize(&plan, &OptimizerOptions::default()).unwrap();
         for candidate in &result.alternatives {
             assert!(candidate.incremental.policies[0]
@@ -559,7 +557,7 @@ fn access_keys_do_not_cross_disjunctions_or_remove_failure_obligations() {
 #[test]
 fn incremental_dependencies_follow_bindings_without_treating_environment_as_constant() {
     use super::incremental::InputClass;
-    let plan = build_logical_plan(&contract("LET rows = SELECT ALL r.args.amount FROM observe.COMPLETED AS r WHERE r.args.amount < event.args.amount LET copy = SELECT ALL x FROM rows AS x WHERE x < env.limit REQUIRE env.limit > 0 REQUIRE copy EXISTS")).unwrap();
+    let plan = to_logical(&contract("LET rows = SELECT ALL r.args.amount FROM observe.COMPLETED AS r WHERE r.args.amount < event.args.amount LET copy = SELECT ALL x FROM rows AS x WHERE x < env.limit REQUIRE env.limit > 0 REQUIRE copy EXISTS")).unwrap();
     let result = optimize(
         &plan,
         &OptimizerOptions {
@@ -688,7 +686,7 @@ fn record_and_aggregate_pruning_preserve_evaluation_obligations() {
 
 #[test]
 fn memo_budget_counts_operators_not_only_candidates() {
-    let plan = build_logical_plan(&contract(
+    let plan = to_logical(&contract(
         "LET rows = SELECT FIRST r.args.amount FROM observe.COMPLETED AS r REQUIRE rows EXISTS",
     ))
     .unwrap();
@@ -713,7 +711,7 @@ fn binding_specific_rewrites_do_not_mutate_shared_materialization() {
         ("LET a = SELECT ALL r.args.amount FROM observe.COMPLETED AS r LET b = SELECT ALL r.args.amount FROM observe.COMPLETED AS r REQUIRE a EXISTS REQUIRE ALL(x IN b, x < 2)", RuleId::SpecializeExistence),
         ("LET a = SELECT FIRST { first: r.args.amount second: r.args.amount } FROM observe.COMPLETED AS r LET b = SELECT FIRST { first: r.args.amount second: r.args.amount } FROM observe.COMPLETED AS r REQUIRE a.first > 0 REQUIRE b.second < 2", RuleId::PruneRecordFields),
     ] {
-        let mut plan = build_logical_plan(&contract(body)).unwrap();
+        let mut plan = to_logical(&contract(body)).unwrap();
         let policy = &mut plan.bundle.policies[0];
         policy.bindings[1].root = policy.bindings[0].root;
         analyze(&plan).unwrap();
@@ -731,7 +729,7 @@ fn binding_specific_rewrites_do_not_mutate_shared_materialization() {
 
 #[test]
 fn analysis_rejects_bad_edges_and_unknown_references() {
-    let mut plan = build_logical_plan(&contract(
+    let mut plan = to_logical(&contract(
         "LET rows = SELECT ALL r FROM observe.COMPLETED AS r REQUIRE rows EXISTS",
     ))
     .unwrap();
@@ -749,7 +747,7 @@ fn analysis_rejects_bad_edges_and_unknown_references() {
 #[ignore = "manual optimizer/reference performance smoke test"]
 fn optimizer_benchmark() {
     let ir = contract("LET first = SELECT FIRST r.args.amount FROM observe.COMPLETED AS r ORDER BY r.args.amount DESC REQUIRE first > 0");
-    let plan = build_logical_plan(&ir).unwrap();
+    let plan = to_logical(&ir).unwrap();
     let now = std::time::Instant::now();
     let mut result = None;
     for _ in 0..20 {
@@ -758,7 +756,7 @@ fn optimizer_benchmark() {
     let average = now.elapsed() / 20;
     let result = result.unwrap();
     let input = input(&(1..=2048).rev().collect::<Vec<_>>());
-    let expected = evaluate_ir(&ir, &input);
+    let expected = evaluate_core(&ir, &input);
     let topk_plan = &result
         .alternatives
         .iter()

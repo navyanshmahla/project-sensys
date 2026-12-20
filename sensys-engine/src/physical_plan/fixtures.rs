@@ -6,13 +6,13 @@ use super::{
     validate::validate_physical_plan,
 };
 use crate::incremental_plan::build_incremental_plan;
-use crate::logical_plan::planner::build_logical_plan;
+use crate::core_ir::plan::to_logical;
 use crate::optimizer::{
     reference::{Event, EventStatus, Input, Value},
     search::{optimize, OptimizerOptions},
 };
-use crate::policy_ir::CompiledPolicyProgramIr;
-use crate::{compile_sensys_source, LoweringContext};
+use crate::core_ir::CoreProgram;
+use crate::{frontend::compile_sensys_core, LoweringContext};
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
@@ -83,8 +83,8 @@ POLICY generated {{ WHEN send_payment.PROPOSED {body} ON PASS ALLOW ON FAIL BLOC
     )
 }
 
-pub(crate) fn compile(text: &str) -> (CompiledPolicyProgramIr, PhysicalProgramPlan) {
-    let ir = compile_sensys_source(
+pub(crate) fn compile(text: &str) -> (CoreProgram, PhysicalProgramPlan) {
+    let ir = compile_sensys_core(
         text,
         LoweringContext {
             policy_bundle_id: "fixture".into(),
@@ -93,7 +93,7 @@ pub(crate) fn compile(text: &str) -> (CompiledPolicyProgramIr, PhysicalProgramPl
         },
     )
     .unwrap();
-    let logical = build_logical_plan(&ir).unwrap();
+    let logical = to_logical(&ir).unwrap();
     let optimized = optimize(&logical, &OptimizerOptions::default()).unwrap();
     let incremental = build_incremental_plan(&optimized.alternatives.last().unwrap().plan).unwrap();
     let plan = build_physical_plan(&incremental).unwrap().plan;

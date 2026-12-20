@@ -8,23 +8,24 @@ use super::{
 };
 use crate::incremental_algebra::{ir as a, test_support::Data};
 use crate::incremental_plan::build_incremental_plan;
-use crate::logical_plan::planner::build_logical_plan;
+use crate::core_ir::plan::to_logical;
 use crate::optimizer::{
-    reference::{evaluate_ir, evaluate_plan_binding, Event, EventStatus, Input, Value},
+    reference::{evaluate_plan_binding, Event, EventStatus, Input, Value},
     search::{optimize, OptimizerOptions},
 };
-use crate::policy_ir::CompiledPolicyProgramIr;
-use crate::{compile_sensys_source, LoweringContext};
+use crate::core_ir::CoreProgram;
+use crate::{frontend::compile_sensys_core, LoweringContext};
+use crate::core_ir::tests::oracle::evaluate_core;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
-fn compile(body: &str, optimize_first: bool) -> (CompiledPolicyProgramIr, PhysicalProgramPlan) {
+fn compile(body: &str, optimize_first: bool) -> (CoreProgram, PhysicalProgramPlan) {
     let text = format!("SENSYS 1
         TOOL observe {{ ARGS {{ customer: string amount: number divisor: number note: number? }} RESULT {{ ok: boolean }} }}
         TOOL pay {{ ARGS {{ customer: string amount: number divisor: number }} RESULT {{ ok: boolean }} }}
         ENV {{ limit: number }} AGENTS {{ worker supervisor }}
         POLICY p {{ WHEN pay.PROPOSED {body} ON PASS ALLOW ON FAIL BLOCK ON MISSING WARN ON ERROR REQUIRE_HUMAN_APPROVAL }}");
-    let ir = compile_sensys_source(
+    let ir = compile_sensys_core(
         &text,
         LoweringContext {
             policy_bundle_id: "physical".into(),
@@ -33,7 +34,7 @@ fn compile(body: &str, optimize_first: bool) -> (CompiledPolicyProgramIr, Physic
         },
     )
     .unwrap();
-    let logical = build_logical_plan(&ir).unwrap();
+    let logical = to_logical(&ir).unwrap();
     let logical = if optimize_first {
         optimize(&logical, &OptimizerOptions::default())
             .unwrap()
@@ -110,10 +111,9 @@ fn input(history: &[Event], customer: &str, jump: u64) -> Input {
     }
 }
 
-pub(super) fn check(exec: &mut Executor, ir: &CompiledPolicyProgramIr, inp: &Input) {
+pub(super) fn check(exec: &mut Executor, ir: &CoreProgram, inp: &Input) {
     exec.set_context(inp);
-    let expected = evaluate_ir(ir, inp);
-    crate::core_ir::tests::parity::assert_parity(ir, inp);
+    let expected = evaluate_core(ir, inp);
     assert_eq!(
         exec.outcomes(),
         expected
@@ -383,7 +383,7 @@ fn fallible_work_is_lazy_and_presence_is_not_poisoned_by_value_faults() {
         );
         assert_eq!(
             exec.outcomes(),
-            evaluate_ir(&ir, &inp)
+            evaluate_core(&ir, &inp)
                 .policies
                 .iter()
                 .map(|p| (p.outcome, p.decision))

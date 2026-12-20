@@ -11,9 +11,9 @@
 //! | `tool_completed` | same                                           | args, result    |
 //! | `tool_failed`    | same                                           | args, error?    |
 
-use super::eval::CoreEvent;
+use super::eval::{CoreEvent, CoreInput};
 use super::ir::{EventKindDecl, EventVariant, FieldMatch, Op, Trigger, Window};
-use crate::optimizer::reference::Value;
+use crate::optimizer::reference::{Event, EventStatus, Input, Value};
 use crate::core_ir::ir::{FieldSchemaIr, LiteralIr, TypeIr};
 use crate::logical_plan::ir::{ToolSchemaIr};
 use num_bigint::BigInt;
@@ -216,4 +216,38 @@ pub(crate) fn tool_event(
         id: tool_call_id.into(),
         value: event_value(tool, status, step, timestamp, tool_call_id, payload),
     }
+}
+
+/// A tool-call input as core IR: earlier events become log entries; the
+/// decided event is always a proposal.
+pub(crate) fn tool_input(input: &Input) -> CoreInput {
+    CoreInput {
+        event: core_event(&input.event, true),
+        history: input
+            .history
+            .iter()
+            .map(|e| core_event(e, false))
+            .collect(),
+        environment: input.environment.clone(),
+    }
+}
+
+fn core_event(event: &Event, decided: bool) -> CoreEvent {
+    let status = match event.status {
+        EventStatus::Proposed => ToolStatus::Proposed,
+        EventStatus::Completed => ToolStatus::Completed,
+        EventStatus::Failed => ToolStatus::Failed,
+    };
+    let mut core = tool_event(
+        &event.tool,
+        status,
+        event.step,
+        &event.timestamp,
+        &event.tool_call_id,
+        &event.payload,
+    );
+    if decided {
+        core.kind = ToolStatus::Proposed.kind().into();
+    }
+    core
 }

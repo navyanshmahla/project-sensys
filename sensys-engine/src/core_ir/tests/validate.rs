@@ -262,3 +262,56 @@ fn schema_errors_only_in_the_schema_check() {
         "an unknown field reads as MISSING; it is not structural"
     );
 }
+
+/// A compiled query with a join, a filter, grouping, an aggregate argument,
+/// `HAVING` and an ordering key: an unknown alias or a let that is not yet
+/// declared is caught in each.
+#[test]
+fn names_resolve_at_every_query_stage() {
+    let source = "SENSYS 1
+TOOL pay { ARGS { customer: string amount: number } RESULT { ok: boolean } }
+POLICY p { WHEN pay.PROPOSED
+  LET totals = SELECT ALL { c: a.args.customer, n: SUM(a.args.amount) }
+    FROM pay.COMPLETED AS a JOIN pay.COMPLETED AS b ON a.args.customer == b.args.customer
+    WHERE a.result.ok GROUP BY a.args.customer HAVING SUM(a.args.amount) > 0
+    ORDER BY SUM(a.args.amount) DESC
+  LET later = SELECT COUNT() FROM pay.COMPLETED AS c
+  REQUIRE totals EXISTS ON PASS ALLOW ON FAIL BLOCK }";
+    let ctx = crate::frontend::LoweringContext {
+        policy_bundle_id: "b".into(),
+        version: "1".into(),
+        environment_id: "e".into(),
+    };
+    let program = crate::frontend::compile_sensys_core(source, ctx).unwrap();
+    let registry = Registry::builtin();
+    validate(&program, &registry).unwrap();
+    let bad = [
+        (PathRoot::Alias("missing".into()), "unknown alias `missing`"),
+        (PathRoot::Let("later".into()), "let `later` is read before it is declared"),
+    ];
+    // Each operator of `totals` that evaluates an expression.
+    let stages: Vec<usize> = program.rules[0]
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.id <= program.rules[0].lets[0].root && !n.op.exprs().is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    assert!(stages.len() >= 6, "join, where, aggregate, having, sort, project");
+    for (root, message) in bad {
+        for &i in &stages {
+            let mut broken = program.clone();
+            let expr = CoreExpr::Path { root: root.clone(), segments: vec![] };
+            match &mut broken.rules[0].nodes[i].op {
+                Op::Join { predicate, .. } | Op::Filter { predicate, .. } => *predicate = expr,
+                Op::Project { expr: e, .. } => *e = expr,
+                Op::Aggregate { aggregates, .. } => aggregates[0].argument = Some(expr),
+                Op::Sort { keys, .. } => keys[0].key = SortKeyKind::Expr { expr },
+                other => panic!("unexpected {other:?}"),
+            }
+            let errors: Vec<String> =
+                validate(&broken, &registry).unwrap_err().iter().map(ToString::to_string).collect();
+            assert!(errors.iter().any(|e| e.contains(message)), "node {i}: `{message}` not in {errors:?}");
+        }
+    }
+}

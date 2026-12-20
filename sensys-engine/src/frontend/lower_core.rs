@@ -1,11 +1,8 @@
 //! A validated `.sensys` program to core IR.
 //!
 //! Policies become rules on `tool_proposed`, emitting to the `decision`
-//! output. A `LET` query becomes operator nodes, in this order: scans (with
-//! their window) and joins, `WHERE` filters, the aggregate, `HAVING`, the sort
-//! (explicit keys, then stable tie-breakers or group keys), `LIMIT 1` for
-//! `LATEST`/`FIRST`, the projection, `DISTINCT`, and the materialize that
-//! gives the let its cardinality. Source origins come from AST spans.
+//! output. A `LET` query becomes a `query::Query`, planned into operator
+//! nodes. Source origins come from AST spans.
 //!
 //! `semantic.rs` has already resolved names and types; the checks here are
 //! the query shapes it leaves to lowering.
@@ -15,29 +12,21 @@ use super::lower::{
     binary, decision, default_runtime, duration_ns, exact, lower_fields, lower_runtime,
     lower_semantic_type, LowerError, LoweringContext,
 };
+use super::query::{
+    aggregate, collect_aggregates, plan_query, Join, OrderKey, Query, Relation, SelectMode, Source,
+};
 use super::semantic::{SemanticModel, ValidatedProgram};
 use crate::core_ir::ext::output::decision as decision_output;
 use crate::core_ir::ext::Registry;
 use crate::core_ir::ir::NodeId;
 use crate::core_ir::ir::*;
-use crate::core_ir::tools::{tool_event_kinds, tool_scan, tool_trigger, ToolStatus};
+use crate::core_ir::tools::{tool_event_kinds, tool_trigger, ToolStatus};
 use crate::core_ir::validate::used_extensions;
 use crate::logical_plan::ir::{PathRootIr, RuntimeDefaultsIr, ToolSchemaIr};
 use crate::span::{excerpt, SourceSpan};
 use std::collections::BTreeMap;
 
 const DECISION: &str = "decision";
-
-/// Aggregates are lowered first as calls to these placeholder names, so
-/// query expressions compare structurally (group keys, repeated aggregates);
-/// the aggregate stage then replaces them with slots. `@` keeps them apart
-/// from real functions.
-const AGGREGATES: [(AggregateAst, &str); 4] = [
-    (AggregateAst::Count, "@count"),
-    (AggregateAst::Sum, "@sum"),
-    (AggregateAst::Min, "@min"),
-    (AggregateAst::Max, "@max"),
-];
 
 pub(crate) fn lower_core(
     validated: &ValidatedProgram,
@@ -227,271 +216,79 @@ impl Lowerer<'_> {
         })
     }
 
-    fn push(&mut self, op: Op) -> NodeId {
-        let id = NodeId(self.nodes.len() as u32);
-        self.nodes.push(Node { id, op });
-        id
-    }
-
     fn query(&mut self, q: &QueryAst) -> Result<NodeId, LowerError> {
-        self.check_shape(q)?;
-        let raw = std::iter::once(&q.from).chain(q.joins.iter().map(|j| &j.relation));
-        if q.temporal.is_some()
-            && !raw
-                .clone()
-                .any(|r| matches!(r.source, RelationSourceAst::ToolStream { .. }))
-        {
-            return Err(self.error(
-                "query-level temporal scope has no raw tool stream to constrain",
-                q.span,
-            ));
-        }
-        let mut root = self.relation(&q.from, q.temporal.as_ref())?;
-        for join in &q.joins {
-            let right = self.relation(&join.relation, q.temporal.as_ref())?;
-            let predicate = self.plain(&join.on)?;
-            root = self.push(Op::Join {
-                left: root,
-                right,
-                predicate,
-            });
-        }
-        for filter in &q.filters {
-            let predicate = self.plain(filter)?;
-            root = self.push(Op::Filter {
-                input: root,
-                predicate,
-            });
-        }
-
-        let groups: Vec<CoreExpr> = q
-            .group_by
-            .iter()
-            .map(|e| self.plain(e))
-            .collect::<Result<_, _>>()?;
-        let select = self.expr(&q.select.value)?;
-        let having = q.having.as_ref().map(|e| self.expr(e)).transpose()?;
-        let order: Vec<(CoreExpr, OrderDirectionIr)> = q
-            .order_by
-            .iter()
-            .map(|o| Ok((self.expr(&o.expr)?, direction(o.direction))))
-            .collect::<Result<_, LowerError>>()?;
-        let mut aggregates: Vec<(String, Option<CoreExpr>)> = Vec::new();
-        for e in std::iter::once(&select)
-            .chain(having.iter())
-            .chain(order.iter().map(|(e, _)| e))
-        {
-            collect_aggregates(e, &mut aggregates);
-        }
-        let aggregating = !groups.is_empty() || !aggregates.is_empty();
-        let post = |e: &CoreExpr, span: SourceSpan| -> Result<CoreExpr, LowerError> {
-            if aggregating {
-                post_aggregate(e, &groups, &aggregates)
-                    .map_err(|message| LowerError { message, span })
-            } else {
-                Ok(e.clone())
-            }
+        let query = Query {
+            mode: match q.select.mode {
+                SelectModeAst::Scalar => SelectMode::Scalar,
+                SelectModeAst::Latest => SelectMode::Latest,
+                SelectModeAst::First => SelectMode::First,
+                SelectModeAst::All => SelectMode::All,
+                SelectModeAst::Distinct => SelectMode::Distinct,
+            },
+            value: self.expr(&q.select.value)?,
+            from: self.relation(&q.from)?,
+            joins: q
+                .joins
+                .iter()
+                .map(|j| {
+                    Ok(Join {
+                        relation: self.relation(&j.relation)?,
+                        on: self.expr(&j.on)?,
+                    })
+                })
+                .collect::<Result<_, LowerError>>()?,
+            filters: q
+                .filters
+                .iter()
+                .map(|e| self.expr(e))
+                .collect::<Result<_, _>>()?,
+            window: q.temporal.as_ref().map(|t| self.window(t)).transpose()?,
+            group_by: q
+                .group_by
+                .iter()
+                .map(|e| self.expr(e))
+                .collect::<Result<_, _>>()?,
+            having: q.having.as_ref().map(|e| self.expr(e)).transpose()?,
+            order_by: q
+                .order_by
+                .iter()
+                .map(|o| {
+                    Ok(OrderKey {
+                        expr: self.expr(&o.expr)?,
+                        direction: match o.direction {
+                            OrderDirectionAst::Asc => OrderDirectionIr::Asc,
+                            OrderDirectionAst::Desc => OrderDirectionIr::Desc,
+                        },
+                    })
+                })
+                .collect::<Result<_, LowerError>>()?,
         };
-        if aggregating {
-            let keys = groups
-                .iter()
-                .enumerate()
-                .map(|(i, e)| GroupKey {
-                    slot: i as u32,
-                    expr: e.clone(),
-                })
-                .collect();
-            let calls = aggregates
-                .iter()
-                .enumerate()
-                .map(|(i, (name, argument))| AggregateCall {
-                    slot: i as u32,
-                    function: name.trim_start_matches('@').into(),
-                    argument: argument.clone(),
-                })
-                .collect();
-            root = self.push(Op::Aggregate {
-                input: root,
-                keys,
-                aggregates: calls,
-            });
-        }
-        if let (Some(having), Some(ast)) = (&having, &q.having) {
-            let predicate = post(having, ast.span)?;
-            root = self.push(Op::Filter {
-                input: root,
-                predicate,
-            });
-        }
+        plan_query(&query, &self.lets, &mut self.nodes).map_err(|m| self.error(m, q.span))
+    }
 
-        let mut keys = Vec::new();
-        for ((e, dir), ast) in order.iter().zip(&q.order_by) {
-            keys.push(SortKey {
-                key: SortKeyKind::Expr {
-                    expr: post(e, ast.span)?,
+    fn relation(&self, r: &RelationAst) -> Result<Relation, LowerError> {
+        Ok(Relation {
+            source: match &r.source {
+                RelationSourceAst::ToolStream { tool, status } => Source::Tool {
+                    tool: tool.clone(),
+                    status: match status {
+                        HistoricalStatusAst::Completed => ToolStatus::Completed,
+                        HistoricalStatusAst::Failed => ToolStatus::Failed,
+                        HistoricalStatusAst::Proposed => ToolStatus::Proposed,
+                    },
                 },
-                direction: *dir,
-            });
-        }
-        if groups.is_empty() {
-            if !aggregating {
-                let dir = if q.select.mode == SelectModeAst::Latest {
-                    OrderDirectionIr::Desc
-                } else {
-                    OrderDirectionIr::Asc
-                };
-                for r in std::iter::once(&q.from).chain(q.joins.iter().map(|j| &j.relation)) {
-                    let alias = r.alias.clone();
-                    match r.source {
-                        RelationSourceAst::ToolStream { .. } => {
-                            keys.push(SortKey {
-                                key: SortKeyKind::EventStep {
-                                    alias: alias.clone(),
-                                },
-                                direction: dir,
-                            });
-                            keys.push(SortKey {
-                                key: SortKeyKind::EventId { alias },
-                                direction: OrderDirectionIr::Asc,
-                            });
-                        }
-                        RelationSourceAst::Binding { .. } => {
-                            keys.push(SortKey {
-                                key: SortKeyKind::Position { alias },
-                                direction: dir,
-                            });
-                        }
-                    }
-                }
-            }
-        } else {
-            for slot in 0..groups.len() as u32 {
-                let key = SortKeyKind::Expr {
-                    expr: CoreExpr::GroupKey { slot },
-                };
-                if !keys.iter().any(|k| k.key == key) {
-                    keys.push(SortKey {
-                        key,
-                        direction: OrderDirectionIr::Asc,
-                    });
-                }
-            }
-        }
-        if !keys.is_empty() {
-            root = self.push(Op::Sort { input: root, keys });
-        }
-        if matches!(q.select.mode, SelectModeAst::Latest | SelectModeAst::First) {
-            root = self.push(Op::Limit {
-                input: root,
-                count: 1,
-            });
-        }
-        let expr = post(&select, q.select.span)?;
-        root = self.push(Op::Project { input: root, expr });
-        if q.select.mode == SelectModeAst::Distinct {
-            root = self.push(Op::Distinct { input: root });
-        }
-        let mode = match q.select.mode {
-            SelectModeAst::Scalar => Cardinality::Scalar,
-            SelectModeAst::Latest | SelectModeAst::First => Cardinality::OptionalSingle,
-            SelectModeAst::All | SelectModeAst::Distinct => Cardinality::Array,
-        };
-        Ok(self.push(Op::Materialize { input: root, mode }))
-    }
-
-    /// Select modes and the aggregation they allow.
-    fn check_shape(&self, q: &QueryAst) -> Result<(), LowerError> {
-        let has_aggregate = has_aggregate(&q.select.value)
-            || q.having.as_ref().is_some_and(has_aggregate)
-            || q.order_by.iter().any(|k| has_aggregate(&k.expr));
-        let grouped = !q.group_by.is_empty();
-        let message = match q.select.mode {
-            SelectModeAst::Scalar if !has_aggregate || grouped => {
-                Some("scalar SELECT requires a global aggregate without GROUP BY")
-            }
-            SelectModeAst::Latest
-                if !matches!(q.from.source, RelationSourceAst::ToolStream { .. })
-                    || grouped
-                    || has_aggregate
-                    || !q.order_by.is_empty() =>
-            {
-                Some("LATEST requires an ungrouped raw primary stream without explicit ordering")
-            }
-            SelectModeAst::First | SelectModeAst::All if has_aggregate && !grouped => {
-                Some("a global aggregate requires scalar SELECT")
-            }
-            SelectModeAst::Distinct if has_aggregate || grouped => {
-                Some("DISTINCT cannot be grouped or aggregated")
-            }
-            _ if q.having.is_some() && !has_aggregate && !grouped => {
-                Some("HAVING requires grouping or aggregation")
-            }
-            _ => None,
-        };
-        match message {
-            Some(m) => Err(self.error(m, q.span)),
-            None => Ok(()),
-        }
-    }
-
-    fn relation(
-        &mut self,
-        r: &RelationAst,
-        query_scope: Option<&TemporalScopeAst>,
-    ) -> Result<NodeId, LowerError> {
-        match &r.source {
-            RelationSourceAst::ToolStream { tool, status } => {
-                let status = match status {
-                    HistoricalStatusAst::Completed => ToolStatus::Completed,
-                    HistoricalStatusAst::Failed => ToolStatus::Failed,
-                    HistoricalStatusAst::Proposed => {
-                        return Err(self.error("PROPOSED relation survived validation", r.span))
-                    }
-                };
-                let window = r
-                    .temporal
-                    .as_ref()
-                    .or(query_scope)
-                    .map(|s| self.window(s))
-                    .transpose()?;
-                Ok(self.push(tool_scan(tool, status, &r.alias, window)))
-            }
-            RelationSourceAst::Binding { name } => {
-                if r.temporal.is_some() {
-                    return Err(self.error(
-                        format!("binding relation `{name}` cannot have a temporal scope"),
-                        r.span,
-                    ));
-                }
-                let Some(known) = self.lets.iter().find(|l| &l.name == name) else {
-                    return Err(self.error(format!("unknown or forward binding `{name}`"), r.span));
-                };
-                if !matches!(known.result_type, TypeIr::Array { .. }) {
-                    return Err(
-                        self.error(format!("binding `{name}` is not relation-valued"), r.span)
-                    );
-                }
-                Ok(self.push(Op::LetRef {
-                    name: name.clone(),
-                    alias: r.alias.clone(),
-                }))
-            }
-        }
+                RelationSourceAst::Binding { name } => Source::Let { name: name.clone() },
+            },
+            alias: r.alias.clone(),
+            window: r.temporal.as_ref().map(|t| self.window(t)).transpose()?,
+        })
     }
 
     fn window(&self, scope: &TemporalScopeAst) -> Result<Window, LowerError> {
         Ok(match scope {
-            TemporalScopeAst::Before { anchor, span } => {
-                let anchor = self.plain(anchor)?;
-                let step = CoreExpr::Path {
-                    root: PathRoot::Event,
-                    segments: vec!["step".into()],
-                };
-                if anchor != step {
-                    return Err(self.error("BEFORE anchor must be exactly `event.step`", *span));
-                }
-                Window::Before { anchor }
-            }
+            TemporalScopeAst::Before { anchor, .. } => Window::Before {
+                anchor: self.plain(anchor)?,
+            },
             TemporalScopeAst::WithinSteps { steps, .. } => Window::WithinSteps { steps: *steps },
             TemporalScopeAst::WithinDuration { literal, span } => Window::WithinDuration {
                 nanoseconds: duration_ns(literal, *span)?,
@@ -569,24 +366,20 @@ impl Lowerer<'_> {
                 right: boxed(right)?,
             },
             ExprKindAst::Aggregate { function, argument } => {
-                let name = AGGREGATES
-                    .iter()
-                    .find(|(f, _)| f == function)
-                    .map(|(_, n)| *n)
-                    .unwrap_or("@count");
-                let args = match argument {
-                    Some(a) => {
-                        let a = self.plain(a).map_err(|_| {
+                let argument =
+                    match argument {
+                        Some(a) => Some(self.plain(a).map_err(|_| {
                             self.error("nested aggregates are not supported", e.span)
-                        })?;
-                        vec![a]
-                    }
-                    None => Vec::new(),
+                        })?),
+                        None => None,
+                    };
+                let name = match function {
+                    AggregateAst::Count => "count",
+                    AggregateAst::Sum => "sum",
+                    AggregateAst::Min => "min",
+                    AggregateAst::Max => "max",
                 };
-                CoreExpr::Call {
-                    function: name.into(),
-                    args,
-                }
+                aggregate(name, argument)
             }
             ExprKindAst::CollectionQuantifier {
                 quantifier,
@@ -605,121 +398,4 @@ impl Lowerer<'_> {
             },
         })
     }
-}
-
-fn direction(d: OrderDirectionAst) -> OrderDirectionIr {
-    match d {
-        OrderDirectionAst::Asc => OrderDirectionIr::Asc,
-        OrderDirectionAst::Desc => OrderDirectionIr::Desc,
-    }
-}
-
-fn has_aggregate(e: &ExprAst) -> bool {
-    match &e.kind {
-        ExprKindAst::Aggregate { .. } => true,
-        ExprKindAst::Literal(_) | ExprKindAst::Path(_) => false,
-        ExprKindAst::Array(items) => items.iter().any(has_aggregate),
-        ExprKindAst::Record(fields) => fields.iter().any(|(_, v)| has_aggregate(v)),
-        ExprKindAst::Unary { expr, .. } => has_aggregate(expr),
-        ExprKindAst::Binary { left, right, .. } => has_aggregate(left) || has_aggregate(right),
-        ExprKindAst::CollectionQuantifier {
-            collection,
-            predicate,
-            ..
-        } => has_aggregate(collection) || has_aggregate(predicate),
-    }
-}
-
-fn is_aggregate(function: &str) -> bool {
-    AGGREGATES.iter().any(|(_, n)| *n == function)
-}
-
-/// Distinct aggregate placeholders, in first-seen order: their slots.
-fn collect_aggregates(e: &CoreExpr, out: &mut Vec<(String, Option<CoreExpr>)>) {
-    if let CoreExpr::Call { function, args } = e {
-        if is_aggregate(function) {
-            let entry = (function.clone(), args.first().cloned());
-            if !out.contains(&entry) {
-                out.push(entry);
-            }
-            return;
-        }
-    }
-    for child in e.children() {
-        collect_aggregates(child, out);
-    }
-}
-
-/// An expression after the aggregate stage: group keys and aggregates become
-/// slots; rows are gone, so an alias path is an error.
-fn post_aggregate(
-    e: &CoreExpr,
-    groups: &[CoreExpr],
-    aggregates: &[(String, Option<CoreExpr>)],
-) -> Result<CoreExpr, String> {
-    if let Some(slot) = groups.iter().position(|g| g == e) {
-        return Ok(CoreExpr::GroupKey { slot: slot as u32 });
-    }
-    let go = |e: &CoreExpr| post_aggregate(e, groups, aggregates);
-    let boxed = |e: &CoreExpr| go(e).map(Box::new);
-    Ok(match e {
-        CoreExpr::Call { function, args } if is_aggregate(function) => {
-            let entry = (function.clone(), args.first().cloned());
-            let slot = aggregates
-                .iter()
-                .position(|a| *a == entry)
-                .ok_or("aggregate slot was not collected")?;
-            CoreExpr::AggregateValue { slot: slot as u32 }
-        }
-        CoreExpr::Path {
-            root: PathRoot::Alias(name),
-            ..
-        } => {
-            return Err(format!(
-                "post-aggregate alias `{name}` must be represented by a GROUP BY slot"
-            ))
-        }
-        CoreExpr::Literal { .. }
-        | CoreExpr::Path { .. }
-        | CoreExpr::GroupKey { .. }
-        | CoreExpr::AggregateValue { .. } => e.clone(),
-        CoreExpr::Array { items } => CoreExpr::Array {
-            items: items.iter().map(go).collect::<Result<_, _>>()?,
-        },
-        CoreExpr::Record { fields } => CoreExpr::Record {
-            fields: fields
-                .iter()
-                .map(|f| {
-                    Ok(RecordField {
-                        name: f.name.clone(),
-                        value: go(&f.value)?,
-                    })
-                })
-                .collect::<Result<_, String>>()?,
-        },
-        CoreExpr::Unary { op, expr } => CoreExpr::Unary {
-            op: *op,
-            expr: boxed(expr)?,
-        },
-        CoreExpr::Binary { op, left, right } => CoreExpr::Binary {
-            op: *op,
-            left: boxed(left)?,
-            right: boxed(right)?,
-        },
-        CoreExpr::Quantifier {
-            quantifier,
-            variable,
-            collection,
-            predicate,
-        } => CoreExpr::Quantifier {
-            quantifier: *quantifier,
-            variable: variable.clone(),
-            collection: boxed(collection)?,
-            predicate: boxed(predicate)?,
-        },
-        CoreExpr::Call { function, args } => CoreExpr::Call {
-            function: function.clone(),
-            args: args.iter().map(go).collect::<Result<_, _>>()?,
-        },
-    })
 }

@@ -1,177 +1,194 @@
 use super::*;
+use crate::core_ir::ext::output::decision;
+use crate::core_ir::ir::NodeId;
+use crate::core_ir::ir::*;
+use crate::core_ir::plan::to_logical;
+use crate::core_ir::tests::oracle::{evaluate_core, evaluate_core_let};
+use crate::core_ir::tools::{tool_event_kinds, tool_trigger, ToolStatus};
+use crate::core_ir::{validate, CoreProgram, Registry};
+use crate::frontend::query::{plan_query, Join, OrderKey, Query, Relation, SelectMode, Source};
 use crate::logical_plan::ir::*;
-use crate::logical_plan::planner::build_logical_plan;
-use crate::policy_ir::*;
 use proptest::prelude::*;
 
-fn num(n: i64) -> ExprIr {
-    ExprIr::Literal {
+fn num(n: i64) -> CoreExpr {
+    CoreExpr::Literal {
         value: LiteralIr::Number(ExactNumberIr {
             numerator: n.to_string(),
             denominator: "1".into(),
         }),
     }
 }
-fn boolean(value: bool) -> ExprIr {
-    ExprIr::Literal {
+fn boolean(value: bool) -> CoreExpr {
+    CoreExpr::Literal {
         value: LiteralIr::Boolean(value),
     }
 }
-fn path(root: PathRootIr, fields: &[&str]) -> ExprIr {
-    ExprIr::Path {
+fn path(root: PathRoot, fields: &[&str]) -> CoreExpr {
+    CoreExpr::Path {
         root,
         segments: fields.iter().map(|s| (*s).into()).collect(),
     }
 }
-fn alias(name: &str, fields: &[&str]) -> ExprIr {
-    path(PathRootIr::Alias(name.into()), fields)
+fn alias(name: &str, fields: &[&str]) -> CoreExpr {
+    path(PathRoot::Alias(name.into()), fields)
 }
-fn binding(name: &str) -> ExprIr {
-    path(PathRootIr::Binding(name.into()), &[])
+fn binding(name: &str) -> CoreExpr {
+    path(PathRoot::Let(name.into()), &[])
 }
-fn binary(op: BinaryOpIr, left: ExprIr, right: ExprIr) -> ExprIr {
-    ExprIr::Binary {
+fn binary(op: BinaryOpIr, left: CoreExpr, right: CoreExpr) -> CoreExpr {
+    CoreExpr::Binary {
         op,
         left: Box::new(left),
         right: Box::new(right),
     }
 }
-fn unary(op: UnaryOpIr, expr: ExprIr) -> ExprIr {
-    ExprIr::Unary {
+fn unary(op: UnaryOpIr, expr: CoreExpr) -> CoreExpr {
+    CoreExpr::Unary {
         op,
         expr: Box::new(expr),
     }
 }
-fn exists(name: &str) -> ExprIr {
+fn exists(name: &str) -> CoreExpr {
     unary(UnaryOpIr::Exists, binding(name))
 }
-/// Demands an array binding's full value (ordering and projection) and is
+/// Demands an array let's full value (ordering and projection) and is
 /// always true: `ALL(v IN name, TRUE)`.
-fn demand_all(name: &str) -> ExprIr {
-    ExprIr::CollectionQuantifier {
+fn demand_all(name: &str) -> CoreExpr {
+    CoreExpr::Quantifier {
         quantifier: CollectionQuantifierIr::All,
         variable: "v".into(),
         collection: Box::new(binding(name)),
         predicate: Box::new(boolean(true)),
     }
 }
-/// Demands a scalar binding's value: `name == name`.
-fn demand_value(name: &str) -> ExprIr {
+/// Demands a scalar let's value: `name == name`.
+fn demand_value(name: &str) -> CoreExpr {
     binary(BinaryOpIr::Eq, binding(name), binding(name))
 }
-fn aggregate(function: AggregateIr, argument: Option<ExprIr>) -> ExprIr {
-    ExprIr::Aggregate {
-        function,
-        argument: argument.map(Box::new),
-    }
+fn aggregate(function: AggregateIr, argument: Option<CoreExpr>) -> CoreExpr {
+    let name = match function {
+        AggregateIr::Count => "count",
+        AggregateIr::Sum => "sum",
+        AggregateIr::Min => "min",
+        AggregateIr::Max => "max",
+    };
+    crate::frontend::query::aggregate(name, argument)
 }
-fn record(fields: Vec<(&str, ExprIr)>) -> ExprIr {
-    ExprIr::Record {
+fn record(fields: Vec<(&str, CoreExpr)>) -> CoreExpr {
+    CoreExpr::Record {
         fields: fields
             .into_iter()
-            .map(|(name, value)| RecordFieldIr {
+            .map(|(name, value)| RecordField {
                 name: name.into(),
                 value,
             })
             .collect(),
     }
 }
-fn relation(tool: &str, alias: &str) -> RelationIr {
-    RelationIr {
-        source: RelationSourceIr::ToolStream {
+fn relation(tool: &str, alias: &str) -> Relation {
+    Relation {
+        source: Source::Tool {
             tool: tool.into(),
-            status: HistoricalStatusIr::Completed,
+            status: ToolStatus::Completed,
         },
         alias: alias.into(),
-        temporal: None,
+        window: None,
     }
 }
-fn query(mode: SelectModeIr, value: ExprIr) -> QueryIr {
-    QueryIr {
-        select: SelectIr { mode, value },
+fn query(mode: SelectMode, value: CoreExpr) -> Query {
+    Query {
+        mode,
+        value,
         from: relation("read", "r"),
         joins: Vec::new(),
         filters: Vec::new(),
-        temporal: None,
+        window: None,
         group_by: Vec::new(),
         having: None,
         order_by: Vec::new(),
-        stable_tie_breakers: vec![
-            StableOrderKeyIr {
-                alias: "r".into(),
-                key: StableKeyIr::Step,
-                direction: if mode == SelectModeIr::Latest {
-                    OrderDirectionIr::Desc
-                } else {
-                    OrderDirectionIr::Asc
-                },
-            },
-            StableOrderKeyIr {
-                alias: "r".into(),
-                key: StableKeyIr::ToolCallId,
-                direction: OrderDirectionIr::Asc,
-            },
-        ],
     }
 }
-fn bound(name: &str, query: QueryIr) -> BindingIr {
-    let result_type = match query.select.mode {
-        SelectModeIr::All | SelectModeIr::Distinct => TypeIr::Array {
+#[derive(Clone)]
+struct Bound {
+    name: String,
+    query: Query,
+    result_type: TypeIr,
+}
+fn bound(name: &str, query: Query) -> Bound {
+    let result_type = match query.mode {
+        SelectMode::All | SelectMode::Distinct => TypeIr::Array {
             items: Box::new(TypeIr::Any),
         },
-        SelectModeIr::First | SelectModeIr::Latest => TypeIr::Optional {
+        SelectMode::First | SelectMode::Latest => TypeIr::Optional {
             inner: Box::new(TypeIr::Any),
         },
-        SelectModeIr::Scalar => TypeIr::Any,
+        SelectMode::Scalar => TypeIr::Any,
     };
-    BindingIr {
+    Bound {
         name: name.into(),
         query,
         result_type,
     }
 }
-fn program(bindings: Vec<BindingIr>, requirements: Vec<ExprIr>) -> CompiledPolicyProgramIr {
-    CompiledPolicyProgramIr {
-        ir_version: POLICY_IR_VERSION,
-        tool_registry: ["read", "other", "act"]
-            .into_iter()
-            .map(|name| ToolSchemaIr {
-                name: name.into(),
-                args: vec![],
-                result: vec![],
-            })
-            .collect(),
-        environment: None,
-        agents: Vec::new(),
-        runtime: RuntimeDefaultsIr {
-            unmatched_tool: DecisionIr::Warn,
-            malformed_event: DecisionIr::Block,
-            missing_value: DecisionIr::Block,
-            evaluation_error: DecisionIr::Block,
-            max_lateness: None,
-        },
-        bundle: PolicyBundleIr {
-            policy_bundle_id: "test".into(),
-            version: "2".into(),
-            environment_id: "test".into(),
-            policies: vec![PolicyRuleIr {
-                policy_id: "p".into(),
-                description: String::new(),
-                trigger: TriggerIr {
-                    tool: "act".into(),
-                    filters: Vec::new(),
-                },
-                bindings,
-                requirements,
-                effects: EffectsIr {
-                    on_pass: DecisionIr::Allow,
-                    on_fail: DecisionIr::Warn,
-                    on_missing: DecisionIr::RequireHumanApproval,
-                    on_error: DecisionIr::Block,
-                },
-            }],
-        },
+fn literal(d: DecisionIr) -> LiteralIr {
+    LiteralIr::String(decision::value(d).into())
+}
+/// One rule `p` on `act`, over tools `read`, `other` and `act`.
+fn program(bindings: Vec<Bound>, requirements: Vec<CoreExpr>) -> CoreProgram {
+    let tools: Vec<ToolSchemaIr> = ["read", "other", "act"]
+        .into_iter()
+        .map(|name| ToolSchemaIr {
+            name: name.into(),
+            args: vec![],
+            result: vec![],
+        })
+        .collect();
+    let (mut nodes, mut lets) = (Vec::new(), Vec::new());
+    for b in bindings {
+        let root: NodeId = plan_query(&b.query, &lets, &mut nodes).unwrap();
+        lets.push(Let {
+            name: b.name,
+            root,
+            result_type: b.result_type,
+        });
     }
+    let mut program = CoreProgram {
+        version: CORE_IR_VERSION,
+        id: "test".into(),
+        label: "2".into(),
+        environment_id: "test".into(),
+        event_kinds: tool_event_kinds(&tools),
+        environment: Vec::new(),
+        agents: Vec::new(),
+        outputs: vec![OutputDecl {
+            name: "decision".into(),
+            kind: "decision".into(),
+            default: literal(DecisionIr::Warn),
+        }],
+        rules: vec![Rule {
+            id: "p".into(),
+            description: String::new(),
+            trigger: tool_trigger("act", Vec::new()),
+            lets,
+            nodes,
+            check: requirements,
+            case: Case {
+                pass: literal(DecisionIr::Allow),
+                fail: literal(DecisionIr::Warn),
+                missing: literal(DecisionIr::RequireHumanApproval),
+                error: literal(DecisionIr::Block),
+            },
+            emit: "decision".into(),
+            origins: None,
+        }],
+        runtime: RuntimeSettings {
+            max_lateness: None,
+            malformed: BTreeMap::from([("decision".into(), literal(DecisionIr::Block))]),
+        },
+        requires: Vec::new(),
+    };
+    program.requires = crate::core_ir::validate::used_extensions(&program, &Registry::builtin());
+    program
 }
 fn event(step: u64, n: i64) -> Event {
     Event {
@@ -202,26 +219,30 @@ fn input(history: Vec<Event>) -> Input {
         environment: Value::Record(BTreeMap::new()),
     }
 }
-fn equivalent(program: &CompiledPolicyProgramIr, input: &Input) -> Evaluation {
-    let ir = evaluate_ir(program, input);
-    let plan = build_logical_plan(program).unwrap();
-    assert_eq!(ir, evaluate_plan(&plan, input));
-    crate::core_ir::tests::parity::assert_parity(program, input);
-    ir
+/// The core evaluator and the logical-plan evaluator agree; returns the
+/// result.
+fn equivalent(program: &CoreProgram, input: &Input) -> Evaluation {
+    if let Err(errors) = validate(program, &Registry::builtin()) {
+        panic!("invalid test program: {errors:?}");
+    }
+    let core = evaluate_core(program, input);
+    let plan = to_logical(program).unwrap();
+    assert_eq!(core, evaluate_plan(&plan, input));
+    core
 }
-fn selected(query: QueryIr, input: &Input) -> EvalResult<Value> {
+fn selected(query: Query, input: &Input) -> EvalResult<Value> {
     let p = program(vec![bound("x", query)], vec![exists("x")]);
-    let plan = build_logical_plan(&p).unwrap();
-    let ir = evaluate_ir_binding(&p.bundle.policies[0], input, "x");
+    let plan = to_logical(&p).unwrap();
+    let core = evaluate_core_let(&p, 0, input, "x");
     assert_eq!(
-        ir,
+        core,
         evaluate_plan_binding(&plan.bundle.policies[0], input, "x")
     );
     equivalent(&p, input);
-    crate::core_ir::tests::parity::assert_let_parity(&p, 0, input, "x");
-    ir.value
+    core.value
 }
-fn division_by_zero() -> ExprIr {
+
+fn division_by_zero() -> CoreExpr {
     binary(BinaryOpIr::Divide, num(1), num(0))
 }
 
@@ -293,22 +314,22 @@ fn expressions_cover_exact_arithmetic_comparisons_membership_and_temporal_algebr
         num(3),
     ));
     requirements.push(unary(UnaryOpIr::Not, boolean(false)));
-    let array = ExprIr::Array {
+    let array = CoreExpr::Array {
         items: vec![num(2), num(3)],
     };
     requirements.push(binary(BinaryOpIr::In, num(2), array.clone()));
     requirements.push(binary(BinaryOpIr::NotIn, num(4), array));
     requirements.push(binary(
         BinaryOpIr::Eq,
-        ExprIr::Literal {
+        CoreExpr::Literal {
             value: LiteralIr::Null,
         },
-        ExprIr::Literal {
+        CoreExpr::Literal {
             value: LiteralIr::Null,
         },
     ));
-    let timestamp = path(PathRootIr::Event, &["metadata", "timestamp"]);
-    let duration = ExprIr::Literal {
+    let timestamp = path(PathRoot::Event, &["metadata", "timestamp"]);
+    let duration = CoreExpr::Literal {
         value: LiteralIr::Duration {
             nanoseconds: "1000000000000000000000000000000".into(),
         },
@@ -342,7 +363,7 @@ fn exists_means_nonempty_collection_but_any_present_scalar_including_null() {
     ] {
         let mut data = input(vec![]);
         data.environment = Value::record([("x", value)]);
-        let expression = path(PathRootIr::Environment, &["x"]);
+        let expression = path(PathRoot::Environment, &["x"]);
         let p = program(
             vec![],
             vec![
@@ -364,8 +385,8 @@ fn exists_means_nonempty_collection_but_any_present_scalar_including_null() {
     assert_eq!(
         selected(
             query(
-                SelectModeIr::First,
-                ExprIr::Literal {
+                SelectMode::First,
+                CoreExpr::Literal {
                     value: LiteralIr::Null
                 }
             ),
@@ -374,7 +395,7 @@ fn exists_means_nonempty_collection_but_any_present_scalar_including_null() {
         Ok(Value::Null)
     );
     let p = program(
-        vec![bound("x", query(SelectModeIr::All, num(1)))],
+        vec![bound("x", query(SelectMode::All, num(1)))],
         vec![exists("x")],
     );
     assert_eq!(
@@ -387,8 +408,8 @@ fn exists_means_nonempty_collection_but_any_present_scalar_including_null() {
 #[test]
 fn bindings_are_lazy_cached_and_reset_for_each_decision() {
     let bindings = vec![
-        bound("unused", query(SelectModeIr::All, division_by_zero())),
-        bound("used", query(SelectModeIr::All, alias("r", &["args", "n"]))),
+        bound("unused", query(SelectMode::All, division_by_zero())),
+        bound("used", query(SelectMode::All, alias("r", &["args", "n"]))),
     ];
     // Two value demands share a cache; the row-presence demand has its own cache.
     let p = program(
@@ -433,7 +454,7 @@ fn requirements_and_booleans_short_circuit_before_unused_binding_errors() {
         vec![binary(BinaryOpIr::Or, boolean(true), exists("bad"))],
     ] {
         let p = program(
-            vec![bound("bad", query(SelectModeIr::All, division_by_zero()))],
+            vec![bound("bad", query(SelectMode::All, division_by_zero()))],
             requirements,
         );
         let result = equivalent(&p, &input(vec![event(1, 1)]));
@@ -443,7 +464,7 @@ fn requirements_and_booleans_short_circuit_before_unused_binding_errors() {
             Outcome::Pass | Outcome::Fail
         ));
     }
-    let absent = path(PathRootIr::Environment, &["absent"]);
+    let absent = path(PathRoot::Environment, &["absent"]);
     let guarded = program(
         vec![],
         vec![
@@ -470,24 +491,24 @@ fn requirements_and_booleans_short_circuit_before_unused_binding_errors() {
 fn referenced_queries_preserve_late_filter_projection_sort_and_join_errors() {
     let data = input(vec![event(1, 1), event(2, 0)]);
     let inverse = binary(BinaryOpIr::Divide, num(1), alias("r", &["args", "n"]));
-    for mode in [SelectModeIr::All, SelectModeIr::First, SelectModeIr::Latest] {
+    for mode in [SelectMode::All, SelectMode::First, SelectMode::Latest] {
         let mut q = query(mode, num(1));
         q.filters
             .push(binary(BinaryOpIr::Gt, inverse.clone(), num(0)));
         assert_eq!(selected(q, &data), Err(error("division by zero")));
     }
     assert_eq!(
-        selected(query(SelectModeIr::All, inverse.clone()), &data),
+        selected(query(SelectMode::All, inverse.clone()), &data),
         Err(error("division by zero"))
     );
-    let mut q = query(SelectModeIr::First, num(1));
-    q.order_by.push(OrderKeyIr {
+    let mut q = query(SelectMode::First, num(1));
+    q.order_by.push(OrderKey {
         expr: inverse.clone(),
         direction: OrderDirectionIr::Asc,
     });
     assert_eq!(selected(q, &data), Err(error("division by zero")));
-    let mut q = query(SelectModeIr::First, num(1));
-    q.joins.push(JoinIr {
+    let mut q = query(SelectMode::First, num(1));
+    q.joins.push(Join {
         relation: relation("read", "s"),
         on: binary(
             BinaryOpIr::Gt,
@@ -495,18 +516,10 @@ fn referenced_queries_preserve_late_filter_projection_sort_and_join_errors() {
             num(0),
         ),
     });
-    q.stable_tie_breakers
-        .extend(
-            [StableKeyIr::Step, StableKeyIr::ToolCallId].map(|key| StableOrderKeyIr {
-                alias: "s".into(),
-                key,
-                direction: OrderDirectionIr::Asc,
-            }),
-        );
     assert_eq!(selected(q, &data), Err(error("division by zero")));
     // FIRST projects only the selected row, but all preceding stages are eager.
     assert_eq!(
-        selected(query(SelectModeIr::First, inverse), &data),
+        selected(query(SelectMode::First, inverse), &data),
         Ok(Value::number(1))
     );
 }
@@ -514,7 +527,7 @@ fn referenced_queries_preserve_late_filter_projection_sort_and_join_errors() {
 #[test]
 fn exists_does_not_swallow_query_missing_or_error_and_failures_are_observable() {
     let q = query(
-        SelectModeIr::Scalar,
+        SelectMode::Scalar,
         aggregate(AggregateIr::Sum, Some(alias("r", &["args", "absent"]))),
     );
     let p = program(vec![bound("x", q)], vec![exists("x")]);
@@ -533,20 +546,20 @@ fn temporal_windows_have_exact_boundaries_and_source_overrides() {
         event(10, 10),
         event(11, 11),
     ]);
-    let mut q = query(SelectModeIr::All, alias("r", &["step"]));
-    q.temporal = Some(TemporalScopeIr::WithinSteps { steps: 5 });
+    let mut q = query(SelectMode::All, alias("r", &["step"]));
+    q.window = Some(Window::WithinSteps { steps: 5 });
     assert_eq!(
         selected(q.clone(), &data),
         Ok(Value::Array(vec![Value::number(5), Value::number(9)]))
     );
-    q.from.temporal = Some(TemporalScopeIr::WithinSteps { steps: 1 });
+    q.from.window = Some(Window::WithinSteps { steps: 1 });
     assert_eq!(
         selected(q.clone(), &data),
         Ok(Value::Array(vec![Value::number(9)]))
     );
-    q.from.temporal = None;
-    q.temporal = Some(TemporalScopeIr::Before {
-        anchor: path(PathRootIr::Event, &["step"]),
+    q.from.window = None;
+    q.window = Some(Window::Before {
+        anchor: path(PathRoot::Event, &["step"]),
     });
     assert_eq!(
         selected(q.clone(), &data),
@@ -556,7 +569,7 @@ fn temporal_windows_have_exact_boundaries_and_source_overrides() {
             Value::number(9)
         ]))
     );
-    q.temporal = Some(TemporalScopeIr::WithinSteps { steps: u64::MAX });
+    q.window = Some(Window::WithinSteps { steps: u64::MAX });
     let mut early = input(vec![event(0, 1), event(1, 1)]);
     early.event.step = 1;
     assert_eq!(
@@ -576,8 +589,8 @@ fn duration_window_includes_lower_and_current_time_but_not_current_step_or_futur
     for (event, offset) in data.history.iter_mut().zip([-11, -10, -1, 0, 1, 0]) {
         event.timestamp = &base + offset;
     }
-    let mut q = query(SelectModeIr::All, alias("r", &["step"]));
-    q.temporal = Some(TemporalScopeIr::WithinDuration {
+    let mut q = query(SelectMode::All, alias("r", &["step"]));
+    q.window = Some(Window::WithinDuration {
         nanoseconds: "10".into(),
     });
     assert_eq!(
@@ -599,11 +612,11 @@ fn scans_match_both_tool_and_status_and_latest_uses_declared_stable_keys() {
     let mut proposed = event(5, 50);
     proposed.status = EventStatus::Proposed;
     let data = input(vec![event(2, 20), failed, other, proposed, event(1, 10)]);
-    let mut q = query(SelectModeIr::Latest, alias("r", &["args", "n"]));
+    let mut q = query(SelectMode::Latest, alias("r", &["args", "n"]));
     assert_eq!(selected(q.clone(), &data), Ok(Value::number(20)));
-    q.from.source = RelationSourceIr::ToolStream {
+    q.from.source = Source::Tool {
         tool: "read".into(),
-        status: HistoricalStatusIr::Failed,
+        status: ToolStatus::Failed,
     };
     assert_eq!(selected(q, &data), Ok(Value::number(30)));
 }
@@ -617,11 +630,11 @@ fn aggregate_empty_identities_and_nonempty_values() {
         (AggregateIr::Max, Value::Missing),
     ] {
         let argument = (function != AggregateIr::Count).then(|| alias("r", &["args", "n"]));
-        let q = query(SelectModeIr::Scalar, aggregate(function, argument));
+        let q = query(SelectMode::Scalar, aggregate(function, argument));
         assert_eq!(selected(q, &input(vec![])), Ok(expected));
     }
     let q = query(
-        SelectModeIr::Scalar,
+        SelectMode::Scalar,
         record(vec![
             ("count", aggregate(AggregateIr::Count, None)),
             (
@@ -654,12 +667,12 @@ fn grouped_results_sort_by_group_values_not_encounter_order_and_having_is_post_a
     let key = alias("r", &["args", "group"]);
     let sum = aggregate(AggregateIr::Sum, Some(alias("r", &["args", "n"])));
     let mut q = query(
-        SelectModeIr::All,
+        SelectMode::All,
         record(vec![("key", key.clone()), ("sum", sum.clone())]),
     );
     q.group_by.push(key);
     q.having = Some(binary(BinaryOpIr::Gt, sum, num(0)));
-    q.order_by.push(OrderKeyIr {
+    q.order_by.push(OrderKey {
         expr: num(0),
         direction: OrderDirectionIr::Desc,
     });
@@ -685,7 +698,7 @@ fn grouped_results_sort_by_group_values_not_encounter_order_and_having_is_post_a
 #[test]
 fn aggregate_stage_preserves_errors_even_when_having_is_false() {
     let mut q = query(
-        SelectModeIr::Scalar,
+        SelectMode::Scalar,
         aggregate(AggregateIr::Sum, Some(division_by_zero())),
     );
     q.having = Some(boolean(false));
@@ -698,10 +711,10 @@ fn aggregate_stage_preserves_errors_even_when_having_is_false() {
 #[test]
 fn distinct_preserves_first_in_sorted_order_with_exact_structural_equality() {
     let mut q = query(
-        SelectModeIr::Distinct,
+        SelectMode::Distinct,
         record(vec![("n", alias("r", &["args", "n"]))]),
     );
-    q.order_by.push(OrderKeyIr {
+    q.order_by.push(OrderKey {
         expr: alias("r", &["step"]),
         direction: OrderDirectionIr::Desc,
     });
@@ -724,7 +737,7 @@ fn distinct_preserves_first_in_sorted_order_with_exact_structural_equality() {
     );
     assert_eq!(
         selected(
-            query(SelectModeIr::Distinct, alias("r", &["args", "n"])),
+            query(SelectMode::Distinct, alias("r", &["args", "n"])),
             &input(vec![a, b])
         ),
         Ok(Value::Array(vec![Value::rational("1", "2").unwrap()]))
@@ -733,38 +746,25 @@ fn distinct_preserves_first_in_sorted_order_with_exact_structural_equality() {
 
 #[test]
 fn relation_binding_positions_are_stable_dependencies_are_cached_and_not_rescoped() {
-    let mut original = query(SelectModeIr::All, alias("r", &[]));
-    original.temporal = Some(TemporalScopeIr::WithinSteps { steps: 10 });
-    original.order_by.push(OrderKeyIr {
+    let mut original = query(SelectMode::All, alias("r", &[]));
+    original.window = Some(Window::WithinSteps { steps: 10 });
+    original.order_by.push(OrderKey {
         expr: alias("r", &["step"]),
         direction: OrderDirectionIr::Desc,
     });
-    let mut q = query(SelectModeIr::All, alias("b", &["step"]));
-    q.from = RelationIr {
-        source: RelationSourceIr::Binding {
+    let mut q = query(SelectMode::All, alias("b", &["step"]));
+    q.from = Relation {
+        source: Source::Let {
             name: "original".into(),
         },
         alias: "b".into(),
-        temporal: None,
+        window: None,
     };
-    q.joins.push(JoinIr {
+    q.joins.push(Join {
         relation: relation("other", "s"),
         on: boolean(true),
     });
-    q.temporal = Some(TemporalScopeIr::WithinSteps { steps: 1 });
-    q.stable_tie_breakers = vec![StableOrderKeyIr {
-        alias: "b".into(),
-        key: StableKeyIr::BindingPosition,
-        direction: OrderDirectionIr::Asc,
-    }];
-    q.stable_tie_breakers
-        .extend(
-            [StableKeyIr::Step, StableKeyIr::ToolCallId].map(|key| StableOrderKeyIr {
-                alias: "s".into(),
-                key,
-                direction: OrderDirectionIr::Asc,
-            }),
-        );
+    q.window = Some(Window::WithinSteps { steps: 1 });
     let p = program(
         vec![bound("original", original), bound("derived", q)],
         vec![demand_all("derived"), exists("original"), exists("derived")],
@@ -789,10 +789,10 @@ fn collection_quantifiers_are_vacuous_and_short_circuit_with_lexical_variables()
         (CollectionQuantifierIr::Any, false),
         (CollectionQuantifierIr::None, true),
     ] {
-        let expr = ExprIr::CollectionQuantifier {
+        let expr = CoreExpr::Quantifier {
             quantifier,
             variable: "x".into(),
-            collection: Box::new(ExprIr::Array { items: vec![] }),
+            collection: Box::new(CoreExpr::Array { items: vec![] }),
             predicate: Box::new(division_by_zero()),
         };
         let p = program(
@@ -811,7 +811,7 @@ fn collection_quantifiers_are_vacuous_and_short_circuit_with_lexical_variables()
     ] {
         let test = binary(
             BinaryOpIr::Eq,
-            path(PathRootIr::Variable("x".into()), &[]),
+            path(PathRoot::Variable("x".into()), &[]),
             num(1),
         );
         let predicate = if quantifier == CollectionQuantifierIr::All {
@@ -823,10 +823,10 @@ fn collection_quantifiers_are_vacuous_and_short_circuit_with_lexical_variables()
         } else {
             binary(BinaryOpIr::Or, test, division_by_zero())
         };
-        let expr = ExprIr::CollectionQuantifier {
+        let expr = CoreExpr::Quantifier {
             quantifier,
             variable: "x".into(),
-            collection: Box::new(ExprIr::Array {
+            collection: Box::new(CoreExpr::Array {
                 items: vec![num(1), num(0)],
             }),
             predicate: Box::new(predicate),
@@ -849,22 +849,22 @@ fn collection_quantifiers_are_vacuous_and_short_circuit_with_lexical_variables()
 #[test]
 fn applicability_errors_and_all_policy_decisions_are_preserved() {
     let mut p = program(vec![], vec![boolean(true)]);
-    let pass = p.bundle.policies[0].clone();
+    let pass = p.rules[0].clone();
     for (name, filters, requirements) in [
         ("skip", vec![boolean(false), division_by_zero()], vec![]),
         (
             "missing",
-            vec![path(PathRootIr::Environment, &["missing"])],
+            vec![path(PathRoot::Environment, &["missing"])],
             vec![],
         ),
         ("error", vec![], vec![division_by_zero()]),
         ("fail", vec![], vec![boolean(false)]),
     ] {
         let mut policy = pass.clone();
-        policy.policy_id = name.into();
+        policy.id = name.into();
         policy.trigger.filters = filters;
-        policy.requirements = requirements;
-        p.bundle.policies.push(policy);
+        policy.check = requirements;
+        p.rules.push(policy);
     }
     let result = equivalent(&p, &input(vec![]));
     assert_eq!(result.decision, DecisionIr::Block);
@@ -920,8 +920,8 @@ fn fuse_top_k(plan: &mut LogicalProgramPlan, count: u64) -> PlanNodeId {
 
 #[test]
 fn top_k_is_bounded_stable_and_evaluates_every_row_and_key() {
-    let mut q = query(SelectModeIr::First, alias("r", &["args", "n"]));
-    q.order_by.push(OrderKeyIr {
+    let mut q = query(SelectMode::First, alias("r", &["args", "n"]));
+    q.order_by.push(OrderKey {
         expr: alias("r", &["args", "n"]),
         direction: OrderDirectionIr::Desc,
     });
@@ -931,10 +931,10 @@ fn top_k_is_bounded_stable_and_evaluates_every_row_and_key() {
             .map(|step| event(step, (step % 7) as i64))
             .collect(),
     );
-    let mut plan = build_logical_plan(&p).unwrap();
+    let mut plan = to_logical(&p).unwrap();
     let id = fuse_top_k(&mut plan, 1);
     let (actual, metrics) = evaluate_plan_with_metrics(&plan, &data);
-    assert_eq!(actual, evaluate_ir(&p, &data));
+    assert_eq!(actual, evaluate_core(&p, &data));
     assert_eq!(actual.policies[0].binding_values["x"], Ok(Value::number(6)));
     let stats = &metrics[&("p".into(), id.0)];
     assert_eq!(
@@ -949,8 +949,8 @@ fn top_k_is_bounded_stable_and_evaluates_every_row_and_key() {
 
 #[test]
 fn top_k_evaluates_every_key_only_when_the_value_is_demanded() {
-    let mut q = query(SelectModeIr::First, num(1));
-    q.order_by.push(OrderKeyIr {
+    let mut q = query(SelectMode::First, num(1));
+    q.order_by.push(OrderKey {
         expr: binary(BinaryOpIr::Divide, num(1), alias("r", &["args", "n"])),
         direction: OrderDirectionIr::Asc,
     });
@@ -958,12 +958,12 @@ fn top_k_evaluates_every_key_only_when_the_value_is_demanded() {
     for count in [0, 1, 5] {
         // Existence never touches ordering keys, so the bad key is never evaluated.
         let p = program(vec![bound("x", q.clone())], vec![exists("x")]);
-        let mut plan = build_logical_plan(&p).unwrap();
+        let mut plan = to_logical(&p).unwrap();
         let id = fuse_top_k(&mut plan, count);
         let (actual, metrics) = evaluate_plan_with_metrics(&plan, &data);
         // The IR keeps FIRST (one row); only counts >= 1 are comparable.
         if count > 0 {
-            assert_eq!(actual, evaluate_ir(&p, &data));
+            assert_eq!(actual, evaluate_core(&p, &data));
         }
         let expected = if count == 0 {
             Outcome::Fail
@@ -975,11 +975,11 @@ fn top_k_evaluates_every_key_only_when_the_value_is_demanded() {
 
         // A value demand orders every row, so discarded rows still surface errors.
         let p = program(vec![bound("x", q.clone())], vec![demand_value("x")]);
-        let mut plan = build_logical_plan(&p).unwrap();
+        let mut plan = to_logical(&p).unwrap();
         let id = fuse_top_k(&mut plan, count);
         let (actual, metrics) = evaluate_plan_with_metrics(&plan, &data);
         if count > 0 {
-            assert_eq!(actual, evaluate_ir(&p, &data));
+            assert_eq!(actual, evaluate_core(&p, &data));
         }
         assert_eq!(actual.policies[0].outcome, Outcome::Error);
         assert_eq!(actual.policies[0].fault, Some(error("division by zero")));
@@ -994,14 +994,14 @@ fn scan_projection_is_observable_and_keeps_requested_nested_shapes() {
         vec![bound(
             "x",
             query(
-                SelectModeIr::All,
+                SelectMode::All,
                 binary(BinaryOpIr::Add, alias("r", &["args", "n"]), num(0)),
             ),
         )],
         vec![demand_all("x")],
     );
     let data = input(vec![event(1, 3)]);
-    let mut plan = build_logical_plan(&p).unwrap();
+    let mut plan = to_logical(&p).unwrap();
     let scan = plan.bundle.policies[0]
         .nodes
         .iter_mut()
@@ -1017,7 +1017,7 @@ fn scan_projection_is_observable_and_keeps_requested_nested_shapes() {
             vec!["tool_call_id".into()],
         ]);
     }
-    assert_eq!(evaluate_plan(&plan, &data), evaluate_ir(&p, &data));
+    assert_eq!(evaluate_plan(&plan, &data), evaluate_core(&p, &data));
     if let LogicalOperator::Scan {
         required_fields, ..
     } = &mut plan.bundle.policies[0].nodes[0].operator
@@ -1034,20 +1034,20 @@ fn scan_projection_is_observable_and_keeps_requested_nested_shapes() {
     {
         *required_fields = Some(vec![vec![]]);
     }
-    assert_eq!(evaluate_plan(&plan, &data), evaluate_ir(&p, &data));
+    assert_eq!(evaluate_plan(&plan, &data), evaluate_core(&p, &data));
 }
 
 #[test]
 fn plan_execution_uses_node_ids_not_arena_positions_and_rejects_cycles() {
     let p = program(
-        vec![bound("x", query(SelectModeIr::All, num(1)))],
+        vec![bound("x", query(SelectMode::All, num(1)))],
         vec![exists("x")],
     );
-    let mut plan = build_logical_plan(&p).unwrap();
+    let mut plan = to_logical(&p).unwrap();
     plan.bundle.policies[0].nodes.reverse();
     assert_eq!(
         evaluate_plan(&plan, &input(vec![event(1, 0)])),
-        evaluate_ir(&p, &input(vec![event(1, 0)]))
+        evaluate_core(&p, &input(vec![event(1, 0)]))
     );
     let root = plan.bundle.policies[0].bindings[0].root;
     plan.bundle.policies[0]
@@ -1068,25 +1068,17 @@ fn plan_execution_uses_node_ids_not_arena_positions_and_rejects_cycles() {
 #[test]
 fn query_temporal_defaults_apply_to_every_raw_join_but_source_scopes_override() {
     let mut q = query(
-        SelectModeIr::All,
+        SelectMode::All,
         record(vec![
             ("left", alias("r", &["step"])),
             ("right", alias("s", &["step"])),
         ]),
     );
-    q.temporal = Some(TemporalScopeIr::WithinSteps { steps: 1 });
-    q.joins.push(JoinIr {
+    q.window = Some(Window::WithinSteps { steps: 1 });
+    q.joins.push(Join {
         relation: relation("other", "s"),
         on: boolean(true),
     });
-    q.stable_tie_breakers
-        .extend(
-            [StableKeyIr::Step, StableKeyIr::ToolCallId].map(|key| StableOrderKeyIr {
-                alias: "s".into(),
-                key,
-                direction: OrderDirectionIr::Asc,
-            }),
-        );
     let mut old = event(2, 0);
     old.tool = "other".into();
     let mut recent = event(9, 0);
@@ -1099,7 +1091,7 @@ fn query_temporal_defaults_apply_to_every_raw_join_but_source_scopes_override() 
             ("right", Value::number(9))
         ])]))
     );
-    q.joins[0].relation.temporal = Some(TemporalScopeIr::WithinSteps { steps: 8 });
+    q.joins[0].relation.window = Some(Window::WithinSteps { steps: 8 });
     assert_eq!(
         selected(q, &data),
         Ok(Value::Array(vec![
@@ -1111,21 +1103,16 @@ fn query_temporal_defaults_apply_to_every_raw_join_but_source_scopes_override() 
 
 #[test]
 fn an_empty_join_left_does_not_hide_errors_in_demanded_right_binding() {
-    let bad = query(SelectModeIr::All, division_by_zero());
-    let mut joined = query(SelectModeIr::All, num(1));
+    let bad = query(SelectMode::All, division_by_zero());
+    let mut joined = query(SelectMode::All, num(1));
     joined.from = relation("other", "r");
-    joined.joins.push(JoinIr {
-        relation: RelationIr {
-            source: RelationSourceIr::Binding { name: "bad".into() },
+    joined.joins.push(Join {
+        relation: Relation {
+            source: Source::Let { name: "bad".into() },
             alias: "b".into(),
-            temporal: None,
+            window: None,
         },
         on: boolean(true),
-    });
-    joined.stable_tie_breakers.push(StableOrderKeyIr {
-        alias: "b".into(),
-        key: StableKeyIr::BindingPosition,
-        direction: OrderDirectionIr::Asc,
     });
     let p = program(
         vec![bound("bad", bad), bound("joined", joined)],
@@ -1144,13 +1131,13 @@ fn grouped_composite_keys_are_reused_in_nested_selection_and_order_by() {
     let group = binary(BinaryOpIr::Divide, alias("r", &["args", "n"]), num(3));
     let count = aggregate(AggregateIr::Count, None);
     let mut q = query(
-        SelectModeIr::All,
-        ExprIr::Array {
+        SelectMode::All,
+        CoreExpr::Array {
             items: vec![group.clone(), count.clone()],
         },
     );
     q.group_by = vec![group.clone()];
-    q.order_by.push(OrderKeyIr {
+    q.order_by.push(OrderKey {
         expr: count,
         direction: OrderDirectionIr::Desc,
     });
@@ -1169,22 +1156,22 @@ fn grouped_composite_keys_are_reused_in_nested_selection_and_order_by() {
 
 #[test]
 fn nested_quantifiers_keep_outer_variables_and_restore_each_iteration() {
-    let inner = ExprIr::CollectionQuantifier {
+    let inner = CoreExpr::Quantifier {
         quantifier: CollectionQuantifierIr::Any,
         variable: "y".into(),
-        collection: Box::new(ExprIr::Array {
+        collection: Box::new(CoreExpr::Array {
             items: vec![num(1), num(2)],
         }),
         predicate: Box::new(binary(
             BinaryOpIr::Eq,
-            path(PathRootIr::Variable("x".into()), &[]),
-            path(PathRootIr::Variable("y".into()), &[]),
+            path(PathRoot::Variable("x".into()), &[]),
+            path(PathRoot::Variable("y".into()), &[]),
         )),
     };
-    let outer = ExprIr::CollectionQuantifier {
+    let outer = CoreExpr::Quantifier {
         quantifier: CollectionQuantifierIr::All,
         variable: "x".into(),
-        collection: Box::new(ExprIr::Array {
+        collection: Box::new(CoreExpr::Array {
             items: vec![num(1), num(2)],
         }),
         predicate: Box::new(inner),
@@ -1197,13 +1184,13 @@ fn nested_quantifiers_keep_outer_variables_and_restore_each_iteration() {
 
 #[test]
 fn scan_projection_keeps_core_values_for_temporal_and_stable_ordering() {
-    let mut q = query(SelectModeIr::All, alias("r", &["args", "n"]));
-    q.temporal = Some(TemporalScopeIr::WithinDuration {
+    let mut q = query(SelectMode::All, alias("r", &["args", "n"]));
+    q.window = Some(Window::WithinDuration {
         nanoseconds: "100".into(),
     });
     let p = program(vec![bound("x", q)], vec![exists("x")]);
     let data = input(vec![event(1, 1), event(2, 2)]);
-    let mut plan = build_logical_plan(&p).unwrap();
+    let mut plan = to_logical(&p).unwrap();
     for node in &mut plan.bundle.policies[0].nodes {
         if let LogicalOperator::Scan {
             required_fields, ..
@@ -1212,14 +1199,14 @@ fn scan_projection_keeps_core_values_for_temporal_and_stable_ordering() {
             *required_fields = Some(vec![vec!["args".into(), "n".into()]]);
         }
     }
-    assert_eq!(evaluate_plan(&plan, &data), evaluate_ir(&p, &data));
+    assert_eq!(evaluate_plan(&plan, &data), evaluate_core(&p, &data));
 }
 
 #[test]
 fn top_k_preserves_ties_and_evaluates_later_keys_even_when_earlier_keys_decide() {
-    let q = query(SelectModeIr::All, alias("r", &["args", "n"]));
+    let q = query(SelectMode::All, alias("r", &["args", "n"]));
     let p = program(vec![bound("x", q)], vec![demand_all("x")]);
-    let mut plan = build_logical_plan(&p).unwrap();
+    let mut plan = to_logical(&p).unwrap();
     let sort = plan.bundle.policies[0]
         .nodes
         .iter_mut()
@@ -1308,24 +1295,51 @@ fn top_zero_of_an_empty_history() {
 }
 
 fn check_exact_queries(values: &[i64], window: u64) -> Result<(), TestCaseError> {
-    let mut data = input(values.iter().enumerate().map(|(i, n)| event(i as u64, *n)).collect());
+    let mut data = input(
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, n)| event(i as u64, *n))
+            .collect(),
+    );
     data.event.step = values.len() as u64;
     let first = values.len().saturating_sub(window as usize);
     let expected = &values[first..];
-    for mode in [SelectModeIr::All, SelectModeIr::Distinct, SelectModeIr::First, SelectModeIr::Latest, SelectModeIr::Scalar] {
-        let value = if mode == SelectModeIr::Scalar { aggregate(AggregateIr::Sum, Some(alias("r", &["args", "n"]))) } else { alias("r", &["args", "n"]) };
+    for mode in [
+        SelectMode::All,
+        SelectMode::Distinct,
+        SelectMode::First,
+        SelectMode::Latest,
+        SelectMode::Scalar,
+    ] {
+        let value = if mode == SelectMode::Scalar {
+            aggregate(AggregateIr::Sum, Some(alias("r", &["args", "n"])))
+        } else {
+            alias("r", &["args", "n"])
+        };
         let mut q = query(mode, value);
-        q.temporal = Some(TemporalScopeIr::WithinSteps { steps: window });
+        q.window = Some(Window::WithinSteps { steps: window });
         let oracle = match mode {
-            SelectModeIr::All => Value::Array(expected.iter().map(|n| Value::number(*n)).collect()),
-            SelectModeIr::Distinct => {
+            SelectMode::All => Value::Array(expected.iter().map(|n| Value::number(*n)).collect()),
+            SelectMode::Distinct => {
                 let mut unique = Vec::new();
-                for n in expected { let value = Value::number(*n); if !unique.contains(&value) { unique.push(value); } }
+                for n in expected {
+                    let value = Value::number(*n);
+                    if !unique.contains(&value) {
+                        unique.push(value);
+                    }
+                }
                 Value::Array(unique)
             }
-            SelectModeIr::First => expected.first().map(|n| Value::number(*n)).unwrap_or(Value::Missing),
-            SelectModeIr::Latest => expected.last().map(|n| Value::number(*n)).unwrap_or(Value::Missing),
-            SelectModeIr::Scalar => Value::number(expected.iter().sum::<i64>()),
+            SelectMode::First => expected
+                .first()
+                .map(|n| Value::number(*n))
+                .unwrap_or(Value::Missing),
+            SelectMode::Latest => expected
+                .last()
+                .map(|n| Value::number(*n))
+                .unwrap_or(Value::Missing),
+            SelectMode::Scalar => Value::number(expected.iter().sum::<i64>()),
         };
         prop_assert_eq!(selected(q, &data), Ok(oracle));
     }
@@ -1333,12 +1347,35 @@ fn check_exact_queries(values: &[i64], window: u64) -> Result<(), TestCaseError>
 }
 
 fn check_bounded_top_k(values: &[i64], count: u64, descending: bool) -> Result<(), TestCaseError> {
-    let mut q = query(SelectModeIr::All, record(vec![("n", alias("r", &["args", "n"])), ("step", alias("r", &["step"]))]));
-    q.order_by.push(OrderKeyIr { expr: alias("r", &["args", "n"]), direction: if descending { OrderDirectionIr::Desc } else { OrderDirectionIr::Asc } });
+    let mut q = query(
+        SelectMode::All,
+        record(vec![
+            ("n", alias("r", &["args", "n"])),
+            ("step", alias("r", &["step"])),
+        ]),
+    );
+    q.order_by.push(OrderKey {
+        expr: alias("r", &["args", "n"]),
+        direction: if descending {
+            OrderDirectionIr::Desc
+        } else {
+            OrderDirectionIr::Asc
+        },
+    });
     let p = program(vec![bound("x", q)], vec![demand_all("x")]);
-    let data = input(values.iter().enumerate().map(|(step, n)| event(step as u64, *n)).collect());
-    let mut plan = build_logical_plan(&p).unwrap();
-    let sort = plan.bundle.policies[0].nodes.iter_mut().find(|node| matches!(node.operator, LogicalOperator::Sort { .. })).unwrap();
+    let data = input(
+        values
+            .iter()
+            .enumerate()
+            .map(|(step, n)| event(step as u64, *n))
+            .collect(),
+    );
+    let mut plan = to_logical(&p).unwrap();
+    let sort = plan.bundle.policies[0]
+        .nodes
+        .iter_mut()
+        .find(|node| matches!(node.operator, LogicalOperator::Sort { .. }))
+        .unwrap();
     let id = sort.id;
     if let LogicalOperator::Sort { input, keys } = sort.operator.clone() {
         sort.operator = LogicalOperator::TopK { input, keys, count };
@@ -1348,8 +1385,14 @@ fn check_bounded_top_k(values: &[i64], count: u64, descending: bool) -> Result<(
         (if descending { b.cmp(a) } else { a.cmp(b) }).then(a_step.cmp(b_step))
     });
     expected.truncate(count as usize);
-    let expected = Value::Array(expected.into_iter().map(|(step, n)| Value::record([
-        ("n", Value::number(n)), ("step", Value::number(step))])).collect());
+    let expected = Value::Array(
+        expected
+            .into_iter()
+            .map(|(step, n)| {
+                Value::record([("n", Value::number(n)), ("step", Value::number(step))])
+            })
+            .collect(),
+    );
     let (actual, metrics) = evaluate_plan_with_metrics(&plan, &data);
     prop_assert_eq!(&actual.policies[0].binding_values["x"], &Ok(expected));
     let stats = &metrics[&("p".into(), id.0)];

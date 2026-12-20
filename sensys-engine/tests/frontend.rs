@@ -1,12 +1,54 @@
-use sensys_engine::policy_ir::{
-    RelationSourceIr, SelectModeIr, TemporalScopeIr, TypeIr,
-};
-use sensys_engine::{
-    compile_sensys_source, to_canonical_cbor, to_debug_json,
-    CompileError, CompiledPolicyProgramIr, LoweringContext,
-};
+//! The public compile API, `Compiled`, read through its JSON artifact.
 use proptest::prelude::*;
+use sensys_engine::{CompileError, Compiled, LoweringContext};
+use serde_json::{json, Value};
 use std::{fs, process::Command};
+
+fn compile_sensys_source(source: &str, context: LoweringContext) -> Result<Compiled, CompileError> {
+    Compiled::from_source(source, context)
+}
+
+/// The compiled `program` as JSON.
+fn program(source: &str) -> Value {
+    let compiled = compile_sensys_source(source, ctx()).unwrap();
+    let artifact: Value = serde_json::from_slice(&compiled.to_json().unwrap()).unwrap();
+    assert_eq!(artifact["format"], "sensys.core.v1");
+    artifact["program"].clone()
+}
+
+/// The operators of let `index` in the first rule: lets are planned in
+/// order, so they are the nodes after the previous let's root.
+fn let_ops(program: &Value, index: usize) -> Vec<Value> {
+    let rule = &program["rules"][0];
+    let lets = rule["lets"].as_array().unwrap();
+    let root = lets[index]["root"].as_u64().unwrap();
+    let start = if index == 0 {
+        0
+    } else {
+        lets[index - 1]["root"].as_u64().unwrap() + 1
+    };
+    rule["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| (start..=root).contains(&n["id"].as_u64().unwrap()))
+        .map(|n| n["op"].clone())
+        .collect()
+}
+
+fn ops_named(program: &Value, index: usize, op: &str) -> Vec<Value> {
+    let_ops(program, index)
+        .into_iter()
+        .filter(|o| o["op"] == op)
+        .collect()
+}
+
+fn windows(program: &Value, index: usize) -> Vec<Value> {
+    ops_named(program, index, "scan")
+        .into_iter()
+        .map(|s| s["window"].clone())
+        .collect()
+}
 
 fn ctx() -> LoweringContext {
     LoweringContext {
@@ -65,43 +107,48 @@ POLICY refund_limit {
 
 #[test]
 fn compiles_complete_contract() {
-    let artifact = compile_sensys_source(source(), ctx()).unwrap();
-    assert_eq!(artifact.ir_version, 1);
-    assert_eq!(artifact.bundle.policies.len(), 1);
-    assert_eq!(artifact.bundle.policies[0].bindings.len(), 2);
+    let p = program(source());
+    assert_eq!(p["version"], 1);
+    assert_eq!(p["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(p["rules"][0]["lets"].as_array().unwrap().len(), 2);
+    // LATEST: newest first, one row, an optional result.
+    assert!(ops_named(&p, 0, "limit").iter().any(|l| l["count"] == 1));
+    assert_eq!(p["rules"][0]["lets"][0]["result_type"]["type"], "optional");
     assert_eq!(
-        artifact.bundle.policies[0].bindings[0].query.select.mode,
-        SelectModeIr::Latest
-    );
-    assert!(
-        matches!(artifact.bundle.policies[0].bindings[1].query.temporal,Some(TemporalScopeIr::WithinDuration{ref nanoseconds}) if nanoseconds=="86400000000000")
+        windows(&p, 1),
+        [json!({"window": "within_duration", "nanoseconds": "86400000000000"})]
     );
     assert_eq!(
-        artifact.bundle.policies[0].effects.on_missing,
-        sensys_engine::policy_ir::DecisionIr::RequireHumanApproval
+        p["rules"][0]["case"]["missing"]["value"],
+        "require_human_approval"
     );
-    let env = artifact.environment.unwrap();
-    let ratio = env
-        .fields
+    let ratio = p["environment"]
+        .as_array()
+        .unwrap()
         .iter()
-        .find(|f| f.name == "refund_ratio")
+        .find(|f| f["name"] == "refund_ratio")
         .unwrap();
-    let default = &serde_json::to_value(ratio).unwrap()["default"];
-    assert_eq!(default["value"]["value"], serde_json::json!({"numerator": "1", "denominator": "2"}), "{default}");
+    assert_eq!(
+        ratio["default"]["value"]["value"],
+        json!({"numerator": "1", "denominator": "2"}),
+        "{ratio}"
+    );
 }
 
 #[test]
 fn serializes_both_formats() {
     let artifact = compile_sensys_source(source(), ctx()).unwrap();
-    let json = to_debug_json(&artifact).unwrap();
-    assert!(String::from_utf8(json)
-        .unwrap()
-        .contains("\"ir_version\": 1"));
-    let a = to_canonical_cbor(&artifact).unwrap();
-    let b = to_canonical_cbor(&artifact).unwrap();
-    assert_eq!(a, b);
-    let decoded: CompiledPolicyProgramIr = cbor2::de::from_slice(&a).unwrap();
-    assert_eq!(decoded, artifact);
+    let json: Value = serde_json::from_slice(&artifact.to_json().unwrap()).unwrap();
+    let a = artifact.to_cbor().unwrap();
+    assert_eq!(
+        a,
+        compile_sensys_source(source(), ctx())
+            .unwrap()
+            .to_cbor()
+            .unwrap()
+    );
+    let decoded: Value = cbor2::de::from_slice(&a).unwrap();
+    assert_eq!(decoded, json);
 }
 
 #[test]
@@ -119,13 +166,10 @@ fn supports_join_group_and_relation_binding() {
         REQUIRE ALL(x IN approved, x.amount <= event.args.amount)
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    let artifact = compile_sensys_source(src, ctx()).unwrap();
-    let second = &artifact.bundle.policies[0].bindings[1];
-    assert!(matches!(
-        second.query.from.source,
-        RelationSourceIr::Binding { .. }
-    ));
-    assert!(matches!(second.result_type, TypeIr::Array { .. }));
+    let p = program(src);
+    assert_eq!(ops_named(&p, 0, "join").len(), 1);
+    assert_eq!(ops_named(&p, 1, "let_ref")[0]["name"], "rows");
+    assert_eq!(p["rules"][0]["lets"][1]["result_type"]["type"], "array");
 }
 
 #[test]
@@ -174,9 +218,12 @@ fn supports_grouping_and_temporal_algebra() {
         REQUIRE last NOT EXISTS OR event.metadata.timestamp - last.metadata.timestamp >= 15m
         ON PASS ALLOW ON FAIL BLOCK ON MISSING WARN ON ERROR BLOCK
       }"#;
-    let artifact = compile_sensys_source(src, ctx()).unwrap();
+    let p = program(src);
     assert_eq!(
-        artifact.bundle.policies[0].bindings[0].query.group_by.len(),
+        ops_named(&p, 0, "aggregate")[0]["keys"]
+            .as_array()
+            .unwrap()
+            .len(),
         1
     );
 }
@@ -234,11 +281,8 @@ fn restricts_before_anchor_and_preserves_per_source_scopes() {
         REQUIRE matches EXISTS
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    let artifact = compile_sensys_source(scoped, ctx()).unwrap();
-    let query = &artifact.bundle.policies[0].bindings[0].query;
-    assert!(query.from.temporal.is_some());
-    assert!(query.joins[0].relation.temporal.is_some());
-    assert!(query.temporal.is_none());
+    let days = |d: u64| json!({"window": "within_duration", "nanoseconds": (d * 3_600_000_000_000).to_string()});
+    assert_eq!(windows(&program(scoped), 0), [days(720), days(24)]);
 }
 
 #[test]
@@ -273,7 +317,9 @@ fn requires_uppercase_keywords_but_allows_lowercase_keyword_like_fields() {
     let lowercase = source().replace("POLICY refund_limit", "policy refund_limit");
     assert!(compile_sensys_source(&lowercase, ctx()).is_err());
 
-    let CompileError::Parse(lowercase_header) = compile_sensys_source("sensys 1", ctx()).unwrap_err() else {
+    let CompileError::Parse(lowercase_header) =
+        compile_sensys_source("sensys 1", ctx()).unwrap_err()
+    else {
         panic!("expected a parse error")
     };
     assert!(lowercase_header.message.contains("uppercase"));
@@ -300,8 +346,9 @@ proptest! {
 #[test]
 fn runtime_max_lateness_is_optional_and_lowers_to_nanoseconds() {
     let without = compile_sensys_source(source(), ctx()).unwrap();
-    assert_eq!(without.runtime.max_lateness, None);
-    assert!(!to_canonical_cbor(&without)
+    assert_eq!(program(source())["runtime"].get("max_lateness"), None);
+    assert!(!without
+        .to_cbor()
         .unwrap()
         .windows(12)
         .any(|w| w == b"max_lateness"));
@@ -309,11 +356,7 @@ fn runtime_max_lateness_is_optional_and_lowers_to_nanoseconds() {
         "EVALUATION_ERROR: BLOCK",
         "EVALUATION_ERROR: BLOCK\n  MAX_LATENESS: 30s",
     );
-    let artifact = compile_sensys_source(&with, ctx()).unwrap();
-    assert_eq!(
-        artifact.runtime.max_lateness.as_deref(),
-        Some("30000000000")
-    );
+    assert_eq!(program(&with)["runtime"]["max_lateness"], "30000000000");
     let duplicate = with.replace("MAX_LATENESS: 30s", "MAX_LATENESS: 30s\n  MAX_LATENESS: 1m");
     assert!(compile_sensys_source(&duplicate, ctx())
         .unwrap_err()
@@ -331,10 +374,14 @@ fn decimal_durations_lower_exactly_and_are_never_dropped() {
             &format!("EVALUATION_ERROR: BLOCK\n  MAX_LATENESS: {d}"),
         )
     };
-    let artifact = compile_sensys_source(&lateness("1.5s"), ctx()).unwrap();
-    assert_eq!(artifact.runtime.max_lateness.as_deref(), Some("1500000000"));
-    let artifact = compile_sensys_source(&lateness("0.25ms"), ctx()).unwrap();
-    assert_eq!(artifact.runtime.max_lateness.as_deref(), Some("250000"));
+    assert_eq!(
+        program(&lateness("1.5s"))["runtime"]["max_lateness"],
+        "1500000000"
+    );
+    assert_eq!(
+        program(&lateness("0.25ms"))["runtime"]["max_lateness"],
+        "250000"
+    );
     for bad in ["1.5ns", "0.0001us"] {
         assert!(compile_sensys_source(&lateness(bad), ctx())
             .unwrap_err()
@@ -343,11 +390,10 @@ fn decimal_durations_lower_exactly_and_are_never_dropped() {
     }
 
     let window = source().replace("WITHIN 24h", "WITHIN 1.5h");
-    let artifact = compile_sensys_source(&window, ctx()).unwrap();
-    assert!(matches!(
-        artifact.bundle.policies[0].bindings[1].query.temporal,
-        Some(TemporalScopeIr::WithinDuration { ref nanoseconds }) if nanoseconds == "5400000000000"
-    ));
+    assert_eq!(
+        windows(&program(&window), 1),
+        [json!({"window": "within_duration", "nanoseconds": "5400000000000"})]
+    );
     let window = source().replace("WITHIN 24h", "WITHIN 0.5ns");
     assert!(compile_sensys_source(&window, ctx()).is_err());
 }

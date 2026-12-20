@@ -2,6 +2,7 @@ use super::{derive, ir::*, test_support::*, validate::validate, weights::ZSet};
 use crate::optimizer::reference::{Exact, Fault, Value};
 use crate::logical_plan::ir::{AggregateIr, HistoricalStatusIr};
 use num_bigint::BigInt;
+use crate::core_ir::tests::oracle::{evaluate_core, evaluate_core_let};
 use proptest::prelude::*;
 
 fn f(name: &str, width: usize, output: FunctionOutput) -> Function {
@@ -982,7 +983,7 @@ fn quantifiers_and_boolean_observations_short_circuit_in_sequence_order() {
 #[test]
 fn hand_built_formulas_match_existing_binding_oracle() {
     use crate::optimizer::reference::{
-        evaluate_ir, evaluate_ir_binding, Event, EventStatus, Input,
+        Event, EventStatus, Input,
     };
     for query in [
         "ALL r.args.amount",
@@ -996,7 +997,7 @@ fn hand_built_formulas_match_existing_binding_oracle() {
         "ALL 1 / r.args.amount",
     ] {
         let source = format!("SENSYS 1 TOOL observe {{ ARGS {{ amount: number? }} RESULT {{}} }} TOOL pay {{ ARGS {{}} RESULT {{}} }} POLICY p {{ WHEN pay.PROPOSED LET x = SELECT {query} FROM observe.COMPLETED AS r REQUIRE x EXISTS ON PASS ALLOW ON FAIL BLOCK ON MISSING BLOCK ON ERROR BLOCK }}");
-        let ir = crate::compile_sensys_source(
+        let ir = crate::frontend::compile_sensys_core(
             &source,
             crate::LoweringContext {
                 policy_bundle_id: "algebra".into(),
@@ -1105,7 +1106,7 @@ fn hand_built_formulas_match_existing_binding_oracle() {
         };
         assert_eq!(
             e.read(root, Demand::Value).and_then(Data::value),
-            evaluate_ir_binding(&ir.bundle.policies[0], &input, "x").value,
+            evaluate_core_let(&ir, 0, &input, "x").value,
             "{query}: empty"
         );
         for (i, value) in [
@@ -1134,10 +1135,10 @@ fn hand_built_formulas_match_existing_binding_oracle() {
             .unwrap();
             assert_eq!(
                 e.read(root, Demand::Value).and_then(Data::value),
-                evaluate_ir_binding(&ir.bundle.policies[0], &input, "x").value,
+                evaluate_core_let(&ir, 0, &input, "x").value,
                 "{query}: prefix {id}"
             );
-            let reference = evaluate_ir(&ir, &input);
+            let reference = evaluate_core(&ir, &input);
             assert_eq!(
                 e.read(root, Demand::Presence),
                 reference.policies[0].binding_presence["x"]

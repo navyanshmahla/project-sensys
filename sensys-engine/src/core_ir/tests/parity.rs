@@ -1,134 +1,39 @@
-//! Parity: the core IR evaluator, run on a translated program, agrees with
-//! the PolicyIR reference evaluator on every outcome, decision, fault and
-//! demanded let value (which also pins laziness).
-//!
-//! `assert_parity` is called from the existing oracle helpers in the
-//! reference, optimizer, incremental and physical test suites, so every
-//! program and trace they generate is a parity case.
+//! The core evaluator and the logical-plan evaluator agree on every
+//! outcome, decision, fault and demanded let value, over the physical
+//! fixtures' traces and random decisions on the documented examples.
+//! The physical executor is checked against the core evaluator in
+//! `physical_plan/execution_tests.rs`.
 
-use crate::core_ir::ext::output::decision;
-use crate::core_ir::translate::{translate_input, translate_program, DECISION};
-use crate::core_ir::{evaluate, evaluate_let, validate, CoreEvaluation, CoreProgram, Registry};
-use crate::optimizer::reference::{evaluate_ir, evaluate_ir_binding, Evaluation, Input, Value};
-use crate::policy_ir::CompiledPolicyProgramIr;
-
-pub(crate) fn translated(program: &CompiledPolicyProgramIr, registry: &Registry) -> CoreProgram {
-    let core = translate_program(program, registry).expect("PolicyIR translates to core IR");
-    if let Err(errors) = validate(&core, registry) {
-        let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
-        panic!("translated program is invalid:\n{}", errors.join("\n"));
-    }
-    core
-}
-
-pub(crate) fn assert_parity(program: &CompiledPolicyProgramIr, input: &Input) {
-    let registry = Registry::builtin();
-    let core = translated(program, &registry);
-    assert_plans_match(program, &core);
-    let old = evaluate_ir(program, input);
-    let new = evaluate(&core, &registry, &translate_input(input));
-    compare(&old, &new);
-}
-
-/// The planners see the same logical plan from the core program as from
-/// PolicyIR. The two runtime defaults the core IR folds into each rule's
-/// case, and an empty versus absent environment, are normalised.
-pub(crate) fn assert_plans_match(program: &CompiledPolicyProgramIr, core: &CoreProgram) {
-    let mut expected = crate::logical_plan::planner::build_logical_plan(program).unwrap();
-    expected.runtime.missing_value = crate::core_ir::ir::DecisionIr::Block;
-    expected.runtime.evaluation_error = crate::core_ir::ir::DecisionIr::Block;
-    if expected
-        .catalog
-        .environment
-        .as_ref()
-        .is_some_and(|e| e.fields.is_empty())
-    {
-        expected.catalog.environment = None;
-    }
-    let actual = crate::core_ir::plan::to_logical(core).expect("core program is plannable");
-    assert_eq!(actual, expected, "logical plan from core IR");
-}
-
-/// One let forced on its own, as `evaluate_ir_binding` does.
-pub(crate) fn assert_let_parity(
-    program: &CompiledPolicyProgramIr,
-    policy: usize,
-    input: &Input,
-    name: &str,
-) {
-    let registry = Registry::builtin();
-    let core = translated(program, &registry);
-    let old = evaluate_ir_binding(&program.bundle.policies[policy], input, name);
-    let new = evaluate_let(
-        &core.rules[policy],
-        &registry,
-        &translate_input(input),
-        name,
-    );
-    assert_eq!(old.value, new.value, "let `{name}` value");
-    assert_eq!(
-        old.binding_values, new.let_values,
-        "let `{name}`: demanded lets"
-    );
-    assert_eq!(
-        old.binding_presence, new.let_presence,
-        "let `{name}`: existence checks"
-    );
-    assert_eq!(
-        old.binding_evaluations, new.let_evaluations,
-        "let `{name}`: evaluation counts"
-    );
-}
-
-fn compare(old: &Evaluation, new: &CoreEvaluation) {
-    assert_eq!(old.policies.len(), new.rules.len(), "rule count");
-    for (o, n) in old.policies.iter().zip(&new.rules) {
-        let id = &o.policy_id;
-        assert_eq!(o.policy_id, n.rule_id);
-        assert_eq!(o.outcome, n.outcome, "rule `{id}`: outcome");
-        assert_eq!(o.fault, n.fault, "rule `{id}`: fault");
-        let emitted = o.decision.map(|d| Value::String(decision::value(d).into()));
-        assert_eq!(emitted, n.emitted, "rule `{id}`: emitted decision");
-        assert_eq!(o.binding_values, n.let_values, "rule `{id}`: demanded lets");
-        assert_eq!(
-            o.binding_presence, n.let_presence,
-            "rule `{id}`: existence checks"
-        );
-        assert_eq!(
-            o.binding_evaluations, n.let_evaluations,
-            "rule `{id}`: evaluation counts"
-        );
-    }
-    assert_eq!(
-        Some(&Value::String(decision::value(old.decision).into())),
-        new.outputs.get(DECISION),
-        "final decision"
-    );
-}
-
-// ---- Parity on compiled `.sensys` programs ----
-
-use crate::core_ir::ir::CoreExpr;
+use super::oracle::{evaluate_core, logical};
+use crate::core_ir::ir::{CoreExpr, LiteralIr, TypeIr};
+use crate::core_ir::tools::declared_tools;
 use crate::core_ir::validate::validate_schema;
-use crate::optimizer::reference::{Event, EventStatus};
+use crate::core_ir::{CoreProgram, Registry};
+use crate::logical_plan::ir::ToolSchemaIr;
+use crate::optimizer::reference::{evaluate_plan, Event, EventStatus, Input, Value};
 use crate::physical_plan::fixtures::{self, BODIES, CHURN_BODIES, FIXTURES};
-use crate::core_ir::ir::{LiteralIr, TypeIr};
-use crate::{compile_sensys_source, LoweringContext};
+use crate::LoweringContext;
 use std::collections::BTreeMap;
 
-fn compile(source: &str) -> CompiledPolicyProgramIr {
-    let program = compile_sensys_source(
+fn assert_agree(program: &CoreProgram, input: &Input) {
+    assert_eq!(
+        evaluate_plan(&logical(program), input),
+        evaluate_core(program, input)
+    );
+}
+
+pub(crate) fn compile(source: &str) -> CoreProgram {
+    let program = super::oracle::compile(
         source,
         LoweringContext {
             policy_bundle_id: "parity".into(),
             version: "1".into(),
             environment_id: "test".into(),
         },
-    )
-    .unwrap();
+    );
     // Programs from the front end also pass the schema check.
     let registry = Registry::builtin();
-    if let Err(errors) = validate_schema(&translated(&program, &registry), &registry) {
+    if let Err(errors) = validate_schema(&program, &registry) {
         let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
         panic!("schema check failed:\n{}", errors.join("\n"));
     }
@@ -155,7 +60,7 @@ fn physical_fixtures_agree_over_generated_traces() {
                         "customer_0",
                         limit,
                     );
-                    assert_parity(&program, &input);
+                    assert_agree(&program, &input);
                 }
                 history.push(if keys == 1 {
                     fixtures::generated(step, 2)
@@ -270,12 +175,12 @@ fn random(rng: &mut Lcg, ty: &TypeIr, pool: &[Value]) -> Value {
 
 fn random_event(
     rng: &mut Lcg,
-    program: &CompiledPolicyProgramIr,
+    tools: &[ToolSchemaIr],
     pool: &[Value],
     step: u64,
     status: EventStatus,
 ) -> Event {
-    let tool = rng.pick(&program.tool_registry).clone();
+    let tool = rng.pick(tools).clone();
     let mut payload = BTreeMap::from([
         (
             "args".to_string(),
@@ -328,15 +233,11 @@ fn random_event(
 
 /// Random decisions over a program: random histories, events and environments
 /// drawn mostly from the program's own constants.
-fn sweep(program: &CompiledPolicyProgramIr, seed: u64, cases: usize) -> BTreeMap<String, usize> {
+fn sweep(program: &CoreProgram, seed: u64, cases: usize) -> BTreeMap<String, usize> {
     let mut seen = BTreeMap::new();
-    let registry = Registry::builtin();
-    let pool = pool(&translated(program, &registry));
-    let env_fields = program
-        .environment
-        .as_ref()
-        .map(|e| e.fields.clone())
-        .unwrap_or_default();
+    let pool = pool(program);
+    let tools = declared_tools(&program.event_kinds).expect("a tool program");
+    let env_fields = program.environment.clone();
     let mut rng = Lcg(seed);
     for _ in 0..cases {
         let len = rng.next() % 10;
@@ -347,12 +248,12 @@ fn sweep(program: &CompiledPolicyProgramIr, seed: u64, cases: usize) -> BTreeMap
                 } else {
                     EventStatus::Completed
                 };
-                random_event(&mut rng, program, &pool, step, status)
+                random_event(&mut rng, &tools, &pool, step, status)
             })
             .collect();
         let event = random_event(
             &mut rng,
-            program,
+            &tools,
             &pool,
             len as u64 + 1,
             EventStatus::Proposed,
@@ -369,8 +270,9 @@ fn sweep(program: &CompiledPolicyProgramIr, seed: u64, cases: usize) -> BTreeMap
             history,
             environment,
         };
-        assert_parity(program, &input);
-        for p in evaluate_ir(program, &input).policies {
+        let result = evaluate_core(program, &input);
+        assert_eq!(evaluate_plan(&logical(program), &input), result);
+        for p in result.policies {
             *seen.entry(format!("{:?}", p.outcome)).or_default() += 1;
         }
     }

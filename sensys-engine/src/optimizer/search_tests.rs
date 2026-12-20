@@ -1,10 +1,11 @@
 use super::*;
-use crate::logical_plan::{ir::LogicalExpr, planner::build_logical_plan};
+use crate::logical_plan::ir::LogicalExpr;
+use crate::core_ir::plan::to_logical;
 use crate::optimizer::tests::contract;
 use crate::core_ir::ir::{BinaryOpIr, LiteralIr};
 
 fn plan() -> LogicalProgramPlan {
-    build_logical_plan(&contract("REQUIRE 1 + 2 == 3")).unwrap()
+    to_logical(&contract("REQUIRE 1 + 2 == 3")).unwrap()
 }
 
 fn baseline(plan: &LogicalProgramPlan) -> PlanAlternative {
@@ -134,8 +135,8 @@ fn growing_rewrite_returns_last_accepted_plan() {
 
 #[test]
 fn cycles_stop_but_noop_rewrites_converge() {
-    let first = build_logical_plan(&contract("REQUIRE TRUE")).unwrap();
-    let second = build_logical_plan(&contract("REQUIRE NOT FALSE")).unwrap();
+    let first = to_logical(&contract("REQUIRE TRUE")).unwrap();
+    let second = to_logical(&contract("REQUIRE NOT FALSE")).unwrap();
     let options = OptimizerOptions {
         rules: vec![RuleId::FoldConstants],
         ..OptimizerOptions::default()
@@ -161,9 +162,9 @@ fn cycles_stop_but_noop_rewrites_converge() {
 
 #[test]
 fn same_plan_at_different_rule_positions_is_not_a_cycle() {
-    let first = build_logical_plan(&contract("REQUIRE TRUE")).unwrap();
-    let second = build_logical_plan(&contract("REQUIRE NOT FALSE")).unwrap();
-    let third = build_logical_plan(&contract("REQUIRE 1 == 1")).unwrap();
+    let first = to_logical(&contract("REQUIRE TRUE")).unwrap();
+    let second = to_logical(&contract("REQUIRE NOT FALSE")).unwrap();
+    let third = to_logical(&contract("REQUIRE 1 == 1")).unwrap();
     let options = OptimizerOptions {
         rules: vec![
             RuleId::FoldConstants,

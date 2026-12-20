@@ -14,18 +14,16 @@
 //! | `RuntimeDefaultsIr`          | `decision` default, `RuntimeSettings`          |
 //! | `AggregateIr`                | aggregate names                                |
 
-use super::eval::{CoreEvent, CoreInput};
 use super::ext::output::decision;
 use super::ext::Registry;
 use super::ir::*;
-use super::tools::{tool_event, tool_event_kinds, tool_scan, tool_trigger, ToolStatus};
+use super::tools::{tool_event_kinds, tool_scan, tool_trigger, ToolStatus};
 use super::validate::used_extensions;
 use crate::logical_plan::ir::{
     LogicalExpr, LogicalOperator, LogicalPolicyPlan, LogicalSortKeyKind, LogicalTemporalScope,
     MaterializeMode,
 };
 use crate::logical_plan::planner::build_logical_plan;
-use crate::optimizer::reference::{Event, EventStatus, Input};
 use crate::policy_ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,39 +70,6 @@ pub(crate) fn translate_program(
     };
     core.requires = used_extensions(&core, registry);
     Ok(core)
-}
-
-/// Old events become log entries; the decided event is always a proposal.
-pub(crate) fn translate_input(input: &Input) -> CoreInput {
-    CoreInput {
-        event: translate_event(&input.event, true),
-        history: input
-            .history
-            .iter()
-            .map(|e| translate_event(e, false))
-            .collect(),
-        environment: input.environment.clone(),
-    }
-}
-
-fn translate_event(event: &Event, decided: bool) -> CoreEvent {
-    let status = match event.status {
-        EventStatus::Proposed => ToolStatus::Proposed,
-        EventStatus::Completed => ToolStatus::Completed,
-        EventStatus::Failed => ToolStatus::Failed,
-    };
-    let mut core = tool_event(
-        &event.tool,
-        status,
-        event.step,
-        &event.timestamp,
-        &event.tool_call_id,
-        &event.payload,
-    );
-    if decided {
-        core.kind = ToolStatus::Proposed.kind().into();
-    }
-    core
 }
 
 fn translate_policy(policy: &LogicalPolicyPlan) -> Result<Rule, String> {

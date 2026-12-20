@@ -96,7 +96,7 @@ fn command(keys: u64, skew: bool) -> impl Strategy<Value = Command> {
 struct Model {
     exec: Executor,
     plan: super::ir::PhysicalProgramPlan,
-    ir: crate::policy_ir::CompiledPolicyProgramIr,
+    ir: crate::core_ir::CoreProgram,
     history: Vec<Event>,
     step: u64,
     time: i64,
@@ -189,7 +189,7 @@ impl Model {
                 if self.late(self.watermark, time) {
                     self.exec.set_context(&input);
                     assert!(self.exec.late_proposal());
-                    let expected = (Outcome::Error, Some(self.ir.runtime.malformed_event));
+                    let expected = (Outcome::Error, Some(self.plan.source.runtime.malformed_event));
                     assert!(self.exec.outcomes().iter().all(|o| *o == expected));
                 } else {
                     check(&mut self.exec, &self.ir, &input);

@@ -2,6 +2,7 @@ pub mod ast;
 mod core;
 mod lower;
 mod lower_core;
+pub(crate) mod query;
 mod parser;
 mod semantic;
 
