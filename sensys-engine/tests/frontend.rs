@@ -1,5 +1,5 @@
 use sensys_engine::policy_ir::{
-    ExprIr, LiteralIr, RelationSourceIr, SelectModeIr, TemporalScopeIr, TypeIr,
+    RelationSourceIr, SelectModeIr, TemporalScopeIr, TypeIr,
 };
 use sensys_engine::{
     compile_sensys_source, to_canonical_cbor, to_debug_json,
@@ -86,9 +86,8 @@ fn compiles_complete_contract() {
         .iter()
         .find(|f| f.name == "refund_ratio")
         .unwrap();
-    assert!(
-        matches!(&ratio.default,Some(ExprIr::Literal{value:LiteralIr::Number(n)}) if n.numerator=="1"&&n.denominator=="2")
-    );
+    let default = &serde_json::to_value(ratio).unwrap()["default"];
+    assert_eq!(default["value"]["value"], serde_json::json!({"numerator": "1", "denominator": "2"}), "{default}");
 }
 
 #[test]

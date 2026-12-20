@@ -1,7 +1,7 @@
 use super::*;
 use crate::incremental_plan::test_support::project_fields;
 use crate::optimizer::reference::value::binary;
-use crate::policy_ir::BinaryOpIr;
+use crate::core_ir::ir::BinaryOpIr;
 use std::collections::VecDeque;
 
 /// A retained source row with its ordering keys lifted out of the payload so

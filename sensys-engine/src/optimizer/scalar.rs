@@ -1,4 +1,4 @@
-use crate::policy_ir::{BinaryOpIr, ExactNumberIr, LiteralIr, UnaryOpIr};
+use crate::core_ir::ir::{BinaryOpIr, ExactNumberIr, LiteralIr, UnaryOpIr};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Signed, Zero};

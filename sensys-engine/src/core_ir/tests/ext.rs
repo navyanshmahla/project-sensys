@@ -7,7 +7,7 @@ use crate::core_ir::ir::*;
 use crate::core_ir::validate::{used_extensions, validate_schema};
 use crate::core_ir::{error, evaluate, CoreEvent, CoreInput, Registry};
 use crate::optimizer::reference::{EvalResult, Outcome, Value};
-use crate::policy_ir::{BinaryOpIr, ExactNumberIr, FieldSchemaIr, LiteralIr, TypeIr};
+use crate::core_ir::ir::{BinaryOpIr, ExactNumberIr, FieldSchemaIr, LiteralIr, TypeIr};
 use std::collections::BTreeMap;
 
 /// `reward`: the exact sum of emitted numbers.

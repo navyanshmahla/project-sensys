@@ -1,5 +1,6 @@
 use super::{error, EvalResult, Fault};
-use crate::policy_ir::{AggregateIr, BinaryOpIr, LiteralIr, UnaryOpIr};
+use crate::core_ir::ir::{BinaryOpIr, LiteralIr, UnaryOpIr};
+use crate::logical_plan::ir::{AggregateIr};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, Zero};

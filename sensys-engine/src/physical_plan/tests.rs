@@ -130,12 +130,12 @@ fn composite_keys_and_environment_probes_stay_at_decision_time() {
         unreachable!()
     };
     assert_eq!(keys.len(), 2);
-    assert_eq!(keys[0].ty, crate::policy_ir::TypeIr::String);
-    assert_eq!(keys[1].ty, crate::policy_ir::TypeIr::Number);
+    assert_eq!(keys[0].ty, crate::core_ir::ir::TypeIr::String);
+    assert_eq!(keys[1].ty, crate::core_ir::ir::TypeIr::Number);
     assert!(matches!(
         &probes[1],
         LogicalExpr::Path {
-            root: crate::policy_ir::PathRootIr::Environment,
+            root: crate::logical_plan::ir::PathRootIr::Environment,
             ..
         }
     ));
@@ -147,7 +147,7 @@ fn timestamps_are_indexed_and_bounded_windows_expire_rows() {
     let plan = checked("LET rows = SELECT ALL r.args.amount FROM observe.COMPLETED AS r WITHIN 15m REQUIRE rows EXISTS");
     let state = &plan.states[0];
     assert!(
-        matches!(&state.layout, StateLayout::OrderedRows { key } if key.ty == crate::policy_ir::TypeIr::Timestamp)
+        matches!(&state.layout, StateLayout::OrderedRows { key } if key.ty == crate::core_ir::ir::TypeIr::Timestamp)
     );
     assert_eq!(
         state.retention,
@@ -367,7 +367,7 @@ fn physical_validator_rejects_contract_state_edge_and_append_tampering() {
     bad.policies[0].roots.clear();
     cases.push(bad);
     let mut bad = good.clone();
-    bad.source.bundle.policies[0].effects.on_fail = crate::policy_ir::DecisionIr::Allow;
+    bad.source.bundle.policies[0].effects.on_fail = crate::core_ir::ir::DecisionIr::Allow;
     cases.push(bad);
     for bad in cases {
         assert!(validate_physical_plan(&source, &bad, PlanningMode::Standard).is_err());

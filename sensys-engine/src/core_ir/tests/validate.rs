@@ -4,7 +4,7 @@ use super::ext::program;
 use crate::core_ir::ir::*;
 use crate::core_ir::validate::{validate, validate_schema};
 use crate::core_ir::Registry;
-use crate::policy_ir::{LiteralIr, TypeIr};
+use crate::core_ir::ir::{LiteralIr, TypeIr};
 
 fn registry() -> Registry {
     use crate::core_ir::ext::{AggregateFn, OutputKind, ScalarFn};
@@ -238,7 +238,7 @@ fn query_errors() {
                 input: NodeId(0),
                 keys: vec![SortKey {
                     key: SortKeyKind::EventStep { alias: "x".into() },
-                    direction: crate::policy_ir::OrderDirectionIr::Asc,
+                    direction: crate::core_ir::ir::OrderDirectionIr::Asc,
                 }],
             },
         })

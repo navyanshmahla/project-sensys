@@ -2,7 +2,7 @@
 //! that value (the witness).
 use crate::optimizer::reference::value::binary;
 use crate::optimizer::reference::{Exact, Value};
-use crate::policy_ir::BinaryOpIr;
+use crate::core_ir::ir::BinaryOpIr;
 use num_bigint::BigInt;
 
 /// Scalar types the checker understands; every other type is opaque.

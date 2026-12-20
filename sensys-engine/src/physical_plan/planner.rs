@@ -2,7 +2,7 @@ use super::{eligibility as e, ir::*};
 use crate::incremental_plan::{ir::IncrementalDataflowPlan, validate_incremental_plan};
 use crate::logical_plan::ir::*;
 use crate::optimizer::analysis::{analyze, PolicyAnalysis};
-use crate::policy_ir::TypeIr;
+use crate::core_ir::ir::TypeIr;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

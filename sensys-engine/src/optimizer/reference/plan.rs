@@ -1,10 +1,8 @@
 use super::value::{aggregate, binary, integer, literal, unary};
 use super::*;
 use crate::logical_plan::ir::*;
-use crate::policy_ir::{
-    AggregateIr, BinaryOpIr, CollectionQuantifierIr, HistoricalStatusIr, OrderDirectionIr,
-    PathRootIr, StableKeyIr, UnaryOpIr,
-};
+use crate::core_ir::ir::{BinaryOpIr, CollectionQuantifierIr, OrderDirectionIr, UnaryOpIr};
+use crate::logical_plan::ir::{AggregateIr, HistoricalStatusIr, PathRootIr, StableKeyIr};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Default)]

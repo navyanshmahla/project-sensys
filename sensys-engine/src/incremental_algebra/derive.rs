@@ -1,5 +1,5 @@
 use super::ir::*;
-use crate::policy_ir::AggregateIr;
+use crate::logical_plan::ir::AggregateIr;
 
 pub(crate) fn derive(graph: &Graph) -> Result<Program, String> {
     let mut formulas: Vec<Formula> = Vec::new();
@@ -36,7 +36,7 @@ pub(crate) fn derive(graph: &Graph) -> Result<Program, String> {
                 }
                 let key = (
                     stream.clone(),
-                    *status == crate::policy_ir::HistoricalStatusIr::Completed,
+                    *status == crate::logical_plan::ir::HistoricalStatusIr::Completed,
                 );
                 if streams
                     .insert(key, *width)

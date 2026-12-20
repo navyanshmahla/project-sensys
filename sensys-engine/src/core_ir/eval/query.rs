@@ -5,7 +5,7 @@ use crate::core_ir::error;
 use crate::core_ir::ir::{Cardinality, NodeId, Op, SortKey, SortKeyKind, Window};
 use crate::optimizer::reference::value::{binary, integer};
 use crate::optimizer::reference::{EvalResult, Value};
-use crate::policy_ir::{BinaryOpIr, OrderDirectionIr};
+use crate::core_ir::ir::{BinaryOpIr, OrderDirectionIr};
 use num_bigint::BigInt;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};

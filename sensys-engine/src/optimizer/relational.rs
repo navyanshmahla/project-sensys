@@ -4,7 +4,8 @@ use super::{
     walk,
 };
 use crate::logical_plan::ir::*;
-use crate::policy_ir::{PathRootIr, TypeIr, UnaryOpIr};
+use crate::core_ir::ir::{TypeIr, UnaryOpIr};
+use crate::logical_plan::ir::{PathRootIr};
 use std::collections::BTreeSet;
 
 pub(super) fn apply(
@@ -213,7 +214,7 @@ pub(super) fn apply(
                                     || !(total(&facts.nodes[i])
                                         || matches!(
                                             a.function,
-                                            crate::policy_ir::AggregateIr::Count
+                                            crate::logical_plan::ir::AggregateIr::Count
                                         ) && a.argument.is_none())
                             });
                         }
@@ -312,8 +313,8 @@ fn safe_project_value(expr: &LogicalExpr, source: PlanNodeId, policy: &LogicalPo
                         a.slot == *slot
                             && matches!(
                                 a.function,
-                                crate::policy_ir::AggregateIr::Count
-                                    | crate::policy_ir::AggregateIr::Sum
+                                crate::logical_plan::ir::AggregateIr::Count
+                                    | crate::logical_plan::ir::AggregateIr::Sum
                             )
                     });
                 }

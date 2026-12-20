@@ -1,4 +1,4 @@
-use crate::policy_ir::{AggregateIr, HistoricalStatusIr};
+use crate::logical_plan::ir::{AggregateIr, HistoricalStatusIr};
 use num_bigint::BigInt;
 use serde::Serialize;
 

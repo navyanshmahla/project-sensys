@@ -455,12 +455,32 @@ fn lower_fields(
                 default: f
                     .default
                     .as_ref()
-                    .map(|d| lower_expr(d, model))
+                    .map(|d| lower_expr(d, model).map(|e| constant(&e)))
                     .transpose()?,
             })
         })
         .collect()
 }
+/// An ENV default (a constant, checked by `semantic.rs`) as core IR.
+fn constant(e: &ExprIr) -> crate::core_ir::ir::CoreExpr {
+    use crate::core_ir::ir::{CoreExpr, PathRoot, RecordField};
+    let boxed = |e: &ExprIr| Box::new(constant(e));
+    match e {
+        ExprIr::Literal { value } => CoreExpr::Literal { value: value.clone() },
+        ExprIr::Array { items } => CoreExpr::Array { items: items.iter().map(constant).collect() },
+        ExprIr::Record { fields } => CoreExpr::Record {
+            fields: fields.iter().map(|f| RecordField { name: f.name.clone(), value: constant(&f.value) }).collect(),
+        },
+        ExprIr::Unary { op, expr } => CoreExpr::Unary { op: *op, expr: boxed(expr) },
+        ExprIr::Binary { op, left, right } => CoreExpr::Binary { op: *op, left: boxed(left), right: boxed(right) },
+        // Not constants: rejected by `semantic.rs` before lowering.
+        ExprIr::Path { .. } | ExprIr::Aggregate { .. } | ExprIr::CollectionQuantifier { .. } => CoreExpr::Path {
+            root: PathRoot::Environment,
+            segments: Vec::new(),
+        },
+    }
+}
+
 fn lower_type(t: &TypeAst, model: &SemanticModel) -> Result<TypeIr, LowerError> {
     Ok(match t {
         TypeAst::String(_) => TypeIr::String,

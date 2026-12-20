@@ -5,7 +5,7 @@ use crate::core_ir::error;
 use crate::core_ir::ir::{CoreExpr, PathRoot};
 use crate::optimizer::reference::value::{binary, literal, unary};
 use crate::optimizer::reference::{EvalResult, Value};
-use crate::policy_ir::{BinaryOpIr, CollectionQuantifierIr, UnaryOpIr};
+use crate::core_ir::ir::{BinaryOpIr, CollectionQuantifierIr, UnaryOpIr};
 use std::collections::BTreeMap;
 
 impl Executor<'_> {

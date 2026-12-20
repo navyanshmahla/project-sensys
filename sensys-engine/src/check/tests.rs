@@ -10,7 +10,7 @@ use crate::core_ir::tools::{declared_tools, matched_tool, tool_event, tool_match
 use crate::core_ir::validate::event_fields;
 use crate::frontend::{compile_sensys_core, LoweringContext};
 use crate::optimizer::reference::{Exact, Outcome, Value};
-use crate::policy_ir::{FieldSchemaIr, LiteralIr, TypeIr};
+use crate::core_ir::ir::{FieldSchemaIr, LiteralIr, TypeIr};
 use std::collections::BTreeMap;
 
 fn ctx() -> LoweringContext {
@@ -575,7 +575,7 @@ fn literals(e: &ExprIr, out: &mut Vec<Value>) {
             if let LiteralIr::Number(n) = value {
                 let x = Exact::parse(&n.numerator, &n.denominator).unwrap();
                 for d in [Exact::new(1, 2).unwrap(), Exact::integer(1)] {
-                    for op in [crate::policy_ir::BinaryOpIr::Add, crate::policy_ir::BinaryOpIr::Subtract] {
+                    for op in [crate::core_ir::ir::BinaryOpIr::Add, crate::core_ir::ir::BinaryOpIr::Subtract] {
                         let v = crate::optimizer::reference::value::binary(op, Value::Number(x.clone()), Value::Number(d.clone()));
                         out.extend(v.ok());
                     }

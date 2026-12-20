@@ -14,7 +14,8 @@
 use super::eval::CoreEvent;
 use super::ir::{EventKindDecl, EventVariant, FieldMatch, Op, Trigger, Window};
 use crate::optimizer::reference::Value;
-use crate::policy_ir::{FieldSchemaIr, LiteralIr, ToolSchemaIr, TypeIr};
+use crate::core_ir::ir::{FieldSchemaIr, LiteralIr, TypeIr};
+use crate::logical_plan::ir::{ToolSchemaIr};
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 

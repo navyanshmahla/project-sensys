@@ -2,7 +2,7 @@ use super::ir::*;
 use crate::incremental_algebra::{derive, ir as a};
 use crate::logical_plan::ir::*;
 use crate::optimizer::analysis::{analyze, Dependencies, PolicyAnalysis};
-use crate::policy_ir::OrderDirectionIr;
+use crate::core_ir::ir::OrderDirectionIr;
 use std::collections::BTreeMap;
 
 pub(crate) fn build_incremental_plan(

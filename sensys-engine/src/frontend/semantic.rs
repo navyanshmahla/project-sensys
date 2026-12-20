@@ -1,6 +1,6 @@
 use super::ast::*;
 use crate::span::SourceSpan;
-use crate::policy_ir::PathRootIr;
+use crate::logical_plan::ir::PathRootIr;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use crate::diagnostic::SemanticError;

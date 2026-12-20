@@ -1,10 +1,8 @@
 use super::ir::*;
 use super::planner::build_logical_plan;
-use crate::policy_ir::{
-    AggregateIr, BinaryOpIr, CollectionQuantifierIr, CompiledPolicyProgramIr, DecisionIr, ExprIr,
-    HistoricalStatusIr, LiteralIr, OrderDirectionIr, OrderKeyIr, PathRootIr, QueryIr,
-    RecordFieldIr, RelationSourceIr, SelectModeIr, StableKeyIr, TemporalScopeIr, TypeIr,
-};
+use crate::core_ir::ir::{BinaryOpIr, CollectionQuantifierIr, DecisionIr, LiteralIr, OrderDirectionIr, TypeIr};
+use crate::logical_plan::ir::{AggregateIr, HistoricalStatusIr, PathRootIr, StableKeyIr};
+use crate::policy_ir::{CompiledPolicyProgramIr, ExprIr, OrderKeyIr, QueryIr, RecordFieldIr, RelationSourceIr, SelectModeIr, TemporalScopeIr};
 use crate::policy_ir::POLICY_IR_VERSION;
 use crate::{compile_sensys_source, LoweringContext};
 use std::collections::BTreeSet;

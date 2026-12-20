@@ -13,7 +13,7 @@ pub(crate) mod aggregate;
 pub(crate) mod output;
 
 use crate::optimizer::reference::{EvalResult, Value};
-use crate::policy_ir::TypeIr;
+use crate::core_ir::ir::TypeIr;
 use serde::Serialize;
 use std::collections::BTreeMap;
 

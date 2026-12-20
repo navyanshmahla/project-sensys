@@ -1,7 +1,7 @@
 use super::*;
 use crate::logical_plan::{ir::LogicalExpr, planner::build_logical_plan};
 use crate::optimizer::tests::contract;
-use crate::policy_ir::{BinaryOpIr, LiteralIr};
+use crate::core_ir::ir::{BinaryOpIr, LiteralIr};
 
 fn plan() -> LogicalProgramPlan {
     build_logical_plan(&contract("REQUIRE 1 + 2 == 3")).unwrap()

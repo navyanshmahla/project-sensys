@@ -2,7 +2,8 @@
 //! discovering an equality does not authorize skipping rows that could fail.
 use super::analysis::{Dependencies, ProgramAnalysis};
 use crate::logical_plan::ir::*;
-use crate::policy_ir::{AggregateIr, BinaryOpIr, PathRootIr};
+use crate::core_ir::ir::{BinaryOpIr};
+use crate::logical_plan::ir::{AggregateIr, PathRootIr};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

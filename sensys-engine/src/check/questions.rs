@@ -9,7 +9,7 @@ use crate::core_ir::tools::matched_tool;
 use crate::core_ir::validate::event_fields;
 use crate::optimizer::reference::value::literal;
 use crate::optimizer::reference::Value;
-use crate::policy_ir::LiteralIr;
+use crate::core_ir::ir::LiteralIr;
 
 /// When a rule ends in each outcome, following `core_ir::eval`: trigger
 /// filters in order (FALSE: not applicable), then checks in order (FALSE:

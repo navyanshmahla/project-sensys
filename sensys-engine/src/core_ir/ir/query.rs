@@ -1,7 +1,7 @@
 //! Queries: a per-rule arena of relational operators over the event log.
 
 use super::expr::CoreExpr;
-use crate::policy_ir::{LiteralIr, OrderDirectionIr};
+use crate::core_ir::ir::{LiteralIr, OrderDirectionIr};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

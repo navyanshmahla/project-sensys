@@ -3,7 +3,7 @@
 //! The operators are the language core and change rarely. New behaviour is
 //! added as a named function through `Call`, never as a new variant.
 
-use crate::policy_ir::{BinaryOpIr, CollectionQuantifierIr, LiteralIr, UnaryOpIr};
+use crate::core_ir::ir::{BinaryOpIr, CollectionQuantifierIr, LiteralIr, UnaryOpIr};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -13,7 +13,8 @@ use crate::logical_plan::ir::*;
 use crate::optimizer::reference::{
     value::aggregate, Event, EventStatus, Exact, Fault, Input, Outcome, Value,
 };
-use crate::policy_ir::{AggregateIr, DecisionIr, HistoricalStatusIr};
+use crate::core_ir::ir::{DecisionIr};
+use crate::logical_plan::ir::{AggregateIr, HistoricalStatusIr};
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 use std::collections::{BTreeMap, BTreeSet, HashMap};

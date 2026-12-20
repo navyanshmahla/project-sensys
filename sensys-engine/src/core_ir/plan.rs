@@ -9,10 +9,9 @@ use super::ext::output::decision;
 use super::ir::*;
 use super::tools::{declared_tools, matched_tool, COMPLETED, FAILED, PROPOSED};
 use crate::logical_plan::ir::*;
-use crate::policy_ir::{
-    AggregateIr, DecisionIr, EnvironmentSchemaIr, HistoricalStatusIr, LiteralIr, PathRootIr,
-    RuntimeDefaultsIr, StableKeyIr, POLICY_IR_VERSION,
-};
+use crate::core_ir::ir::{DecisionIr, LiteralIr};
+use crate::logical_plan::ir::{AggregateIr, EnvironmentSchemaIr, HistoricalStatusIr, PathRootIr, RuntimeDefaultsIr, StableKeyIr};
+use crate::policy_ir::{POLICY_IR_VERSION};
 use std::collections::BTreeMap;
 
 const DECISION: &str = "decision";

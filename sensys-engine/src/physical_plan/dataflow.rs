@@ -8,7 +8,8 @@ use super::{
 use crate::incremental_algebra::ir as a;
 use crate::incremental_plan::ir::{Column, FunctionBody, IncrementalPolicyPlan};
 use crate::logical_plan::ir::*;
-use crate::policy_ir::{BinaryOpIr, PathRootIr, TypeIr};
+use crate::core_ir::ir::{BinaryOpIr, TypeIr};
+use crate::logical_plan::ir::{PathRootIr};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -368,7 +369,7 @@ fn typed_aggregate(
         exprs.iter().all(|e| {
             let ty = match e {
                 LogicalExpr::Literal {
-                    value: crate::policy_ir::LiteralIr::Number(_),
+                    value: crate::core_ir::ir::LiteralIr::Number(_),
                 } => Some(TypeIr::Number),
                 _ => key(program, policy, inc, f, e).map(|k| k.ty),
             };
@@ -414,7 +415,8 @@ fn maintained_type(
     f: &a::Function,
     expr: &LogicalExpr,
 ) -> Option<TypeIr> {
-    use crate::policy_ir::{AggregateIr, LiteralIr, UnaryOpIr};
+    use crate::core_ir::ir::{LiteralIr, UnaryOpIr};
+use crate::logical_plan::ir::{AggregateIr};
     let ty = |e: &LogicalExpr| maintained_type(program, policy, inc, owner, f, e);
     match expr {
         LogicalExpr::Literal { value } => Some(match value {

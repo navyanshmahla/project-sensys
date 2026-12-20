@@ -8,7 +8,7 @@ use super::formula::{Dnf, Lit, Res, Var, VarInfo, VarKey, Vars};
 use crate::optimizer::reference::value::{binary, literal, unary};
 use crate::optimizer::reference::Value;
 use crate::core_ir::ir::{CoreExpr, PathRoot};
-use crate::policy_ir::{BinaryOpIr, FieldSchemaIr, TypeIr, UnaryOpIr};
+use crate::core_ir::ir::{BinaryOpIr, FieldSchemaIr, TypeIr, UnaryOpIr};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Cases {

@@ -2,7 +2,7 @@
 //! Incremental interprets derived equations. Neither calls the other evaluator.
 use super::{ir::*, validate::validate, weights::ZSet};
 use crate::optimizer::reference::{Exact, Fault, Value};
-use crate::policy_ir::{AggregateIr, HistoricalStatusIr};
+use crate::logical_plan::ir::{AggregateIr, HistoricalStatusIr};
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 use std::cmp::Ordering;
@@ -986,7 +986,7 @@ pub(super) enum Observation {
     Or(Box<Self>, Box<Self>),
     Quantify {
         node: NodeId,
-        kind: crate::policy_ir::CollectionQuantifierIr,
+        kind: crate::core_ir::ir::CollectionQuantifierIr,
         predicate: fn(&Value) -> Result<bool>,
     },
 }

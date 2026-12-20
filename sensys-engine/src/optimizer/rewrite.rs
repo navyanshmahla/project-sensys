@@ -1,6 +1,7 @@
 use super::{scalar, walk};
 use crate::logical_plan::ir::*;
-use crate::policy_ir::{BinaryOpIr, LiteralIr, PathRootIr};
+use crate::core_ir::ir::{BinaryOpIr, LiteralIr};
+use crate::logical_plan::ir::{PathRootIr};
 use serde::Serialize;
 use std::collections::BTreeSet;
 

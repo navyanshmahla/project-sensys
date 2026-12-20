@@ -2,7 +2,7 @@
 
 use super::expr::CoreExpr;
 use super::query::{FieldMatch, Node, NodeId};
-use crate::policy_ir::{FieldSchemaIr, LiteralIr, TypeIr};
+use crate::core_ir::ir::{FieldSchemaIr, LiteralIr, TypeIr};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

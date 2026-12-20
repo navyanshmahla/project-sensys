@@ -24,7 +24,7 @@ pub(crate) use ir::{evaluate_ir, evaluate_ir_binding};
 pub(crate) use plan::{evaluate_plan, evaluate_plan_binding, evaluate_plan_with_metrics};
 pub(crate) use value::{Exact, Value};
 
-use crate::policy_ir::DecisionIr;
+use crate::core_ir::ir::DecisionIr;
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 

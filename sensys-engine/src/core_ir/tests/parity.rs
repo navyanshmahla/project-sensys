@@ -35,8 +35,8 @@ pub(crate) fn assert_parity(program: &CompiledPolicyProgramIr, input: &Input) {
 /// case, and an empty versus absent environment, are normalised.
 pub(crate) fn assert_plans_match(program: &CompiledPolicyProgramIr, core: &CoreProgram) {
     let mut expected = crate::logical_plan::planner::build_logical_plan(program).unwrap();
-    expected.runtime.missing_value = crate::policy_ir::DecisionIr::Block;
-    expected.runtime.evaluation_error = crate::policy_ir::DecisionIr::Block;
+    expected.runtime.missing_value = crate::core_ir::ir::DecisionIr::Block;
+    expected.runtime.evaluation_error = crate::core_ir::ir::DecisionIr::Block;
     if expected
         .catalog
         .environment
@@ -112,7 +112,7 @@ use crate::core_ir::ir::CoreExpr;
 use crate::core_ir::validate::validate_schema;
 use crate::optimizer::reference::{Event, EventStatus};
 use crate::physical_plan::fixtures::{self, BODIES, CHURN_BODIES, FIXTURES};
-use crate::policy_ir::{LiteralIr, TypeIr};
+use crate::core_ir::ir::{LiteralIr, TypeIr};
 use crate::{compile_sensys_source, LoweringContext};
 use std::collections::BTreeMap;
 
@@ -203,7 +203,7 @@ fn pool(core: &CoreProgram) -> Vec<Value> {
                             for d in [-1, 1] {
                                 pool.extend(
                                     crate::optimizer::reference::value::binary(
-                                        crate::policy_ir::BinaryOpIr::Add,
+                                        crate::core_ir::ir::BinaryOpIr::Add,
                                         v.clone(),
                                         Value::number(d),
                                     )

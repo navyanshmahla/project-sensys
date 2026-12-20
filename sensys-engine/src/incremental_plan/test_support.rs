@@ -8,10 +8,8 @@ use crate::optimizer::reference::{
     value::{binary, literal, unary},
     EventStatus, Fault, Input, Outcome, Value,
 };
-use crate::policy_ir::{
-    BinaryOpIr, CollectionQuantifierIr, DecisionIr, HistoricalStatusIr, PathRootIr, StableKeyIr,
-    UnaryOpIr,
-};
+use crate::core_ir::ir::{BinaryOpIr, CollectionQuantifierIr, DecisionIr, UnaryOpIr};
+use crate::logical_plan::ir::{HistoricalStatusIr, PathRootIr, StableKeyIr};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn read_binding(

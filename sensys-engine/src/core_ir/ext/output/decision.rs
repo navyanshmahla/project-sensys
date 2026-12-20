@@ -3,7 +3,7 @@
 
 use crate::core_ir::ext::{CombineProps, OutputKind};
 use crate::optimizer::reference::Value;
-use crate::policy_ir::{DecisionIr, TypeIr};
+use crate::core_ir::ir::{DecisionIr, TypeIr};
 
 pub(crate) struct Decision;
 

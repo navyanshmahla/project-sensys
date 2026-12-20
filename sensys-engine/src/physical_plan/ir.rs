@@ -1,6 +1,7 @@
 use crate::logical_plan::ir::*;
 use crate::optimizer::analysis::{ConsumerDemand, EvaluationObligations};
-use crate::policy_ir::{HistoricalStatusIr, TypeIr};
+use crate::core_ir::ir::{TypeIr};
+use crate::logical_plan::ir::{HistoricalStatusIr};
 use serde::Serialize;
 
 pub(crate) const PHYSICAL_PLAN_VERSION: u32 = 2;

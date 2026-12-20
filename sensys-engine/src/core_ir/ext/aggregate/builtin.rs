@@ -6,7 +6,7 @@ use crate::core_ir::error;
 use crate::core_ir::ext::AggregateFn;
 use crate::optimizer::reference::value::aggregate;
 use crate::optimizer::reference::{EvalResult, Value};
-use crate::policy_ir::AggregateIr;
+use crate::logical_plan::ir::AggregateIr;
 
 pub(crate) struct Count;
 pub(crate) struct Sum;
