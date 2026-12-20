@@ -3,11 +3,14 @@ use super::formula::{Dnf, Lit, Model, Var, Vars};
 use super::domain::Witness;
 use super::questions::outcomes;
 use super::*;
-use crate::frontend::{compile_sensys_source, LoweringContext};
-use crate::optimizer::reference::{evaluate_ir, Event, EventStatus, Exact, Input, Outcome, Value};
-use crate::policy_ir::{
-    CompiledPolicyProgramIr, ExprIr, FieldSchemaIr, LiteralIr, PolicyRuleIr, TypeIr,
-};
+use crate::core_ir::eval::{evaluate, CoreInput};
+use crate::core_ir::ext::Registry;
+use crate::core_ir::ir::{CoreExpr as ExprIr, CoreProgram, Rule};
+use crate::core_ir::tools::{declared_tools, matched_tool, tool_event, tool_match, ToolStatus, PROPOSED};
+use crate::core_ir::validate::event_fields;
+use crate::frontend::{compile_sensys_core, LoweringContext};
+use crate::optimizer::reference::{Exact, Outcome, Value};
+use crate::policy_ir::{FieldSchemaIr, LiteralIr, TypeIr};
 use std::collections::BTreeMap;
 
 fn ctx() -> LoweringContext {
@@ -29,15 +32,30 @@ TOOL lookup { ARGS { q: string } RESULT { hits: number } }
 ENV { limit: number = 1000 region: string mode: string? }
 "#;
 
-fn program(policies: &str) -> (String, CompiledPolicyProgramIr) {
+fn program(policies: &str) -> (String, CoreProgram) {
     let source = format!("{DECLS}{policies}");
-    let program = compile_sensys_source(&source, ctx()).unwrap_or_else(|e| panic!("{e}\n{source}"));
+    let program = compile_sensys_core(&source, ctx()).unwrap_or_else(|e| panic!("{e}\n{source}"));
     (source, program)
 }
 
 fn check(policies: &str) -> CheckReport {
-    let (source, program) = program(policies);
-    check_compiled(&program, &source)
+    check_core(&program(policies).1, &Registry::builtin())
+}
+
+/// The proposed-event fields of `tool`, and the rules triggered by it.
+fn tool_rules<'p>(program: &'p CoreProgram, tool: &str) -> (Vec<FieldSchemaIr>, Vec<(usize, &'p Rule)>) {
+    let fields = event_fields(program, PROPOSED, &[tool_match(tool)]).unwrap();
+    let rules = program
+        .rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.trigger.kind == PROPOSED && matched_tool(&r.trigger.matching) == Some(tool))
+        .collect();
+    (fields, rules)
+}
+
+fn tool_names(program: &CoreProgram) -> Vec<String> {
+    declared_tools(&program.event_kinds).unwrap().into_iter().map(|t| t.name).collect()
 }
 
 fn kinds(r: &CheckReport) -> Vec<(FindingKind, Vec<String>)> {
@@ -235,8 +253,8 @@ POLICY b { WHEN send_refund.PROPOSED WHERE event.args.urgent ON PASS WARN ON FAI
 
 fn check_with(decls: &str, policies: &str) -> CheckReport {
     let source = format!("{decls}{policies}");
-    let program = compile_sensys_source(&source, ctx()).unwrap_or_else(|e| panic!("{e}\n{source}"));
-    check_compiled(&program, &source)
+    let program = compile_sensys_core(&source, ctx()).unwrap_or_else(|e| panic!("{e}\n{source}"));
+    check_core(&program, &Registry::builtin())
 }
 
 #[test]
@@ -401,10 +419,11 @@ fn oversized_formulas_become_opaque() {
         "POLICY p {{ WHEN send_refund.PROPOSED REQUIRE {} ON PASS ALLOW ON FAIL BLOCK }}",
         ors.join(" AND ")
     ));
-    let mut b = Builder::new(&program.tool_registry[0], program.environment.as_ref());
-    let c = b.cases(&program.bundle.policies[0].requirements[0]);
+    let (fields, _) = tool_rules(&program, "send_refund");
+    let mut b = Builder::new(&fields, &program.environment);
+    let c = b.cases(&program.rules[0].check[0]);
     let opaque = |d: &Dnf| d.0.iter().flatten().any(|l| matches!(l, Lit::Opaque(..)));
-    assert!(opaque(&c.t) || opaque(&c.f), "expected the formula to be capped: {} {} {:?}", c.t.0.len(), c.f.0.len(), program.bundle.policies[0].requirements[0]);
+    assert!(opaque(&c.t) || opaque(&c.f), "expected the formula to be capped: {} {} {:?}", c.t.0.len(), c.f.0.len(), program.rules[0].check[0]);
 }
 
 // ---- Oracle: every satisfiable outcome is reached by the reference. ----
@@ -449,49 +468,26 @@ fn set_path(target: &mut Value, segments: &[String], w: &Witness) {
 }
 
 /// The concrete input a model describes; unconstrained fields take defaults.
-fn input(program: &CompiledPolicyProgramIr, tool: usize, vars: &Vars, values: &BTreeMap<Var, Witness>) -> Input {
-    let schema = &program.tool_registry[tool];
-    let mut event = Value::record([
-        ("args", record(&schema.args)),
-        ("metadata", Value::record([("agent_id", Value::String("agent".into())), ("run_id", Value::String("run".into()))])),
-    ]);
-    let mut env = record(program.environment.as_ref().map(|e| e.fields.as_slice()).unwrap_or(&[]));
-    let mut tool_call_id = "call".to_string();
+fn input(program: &CoreProgram, tool: &str, fields: &[FieldSchemaIr], vars: &Vars, values: &BTreeMap<Var, Witness>) -> CoreInput {
+    let Value::Record(payload) = record(fields) else { unreachable!() };
+    let mut event = tool_event(tool, ToolStatus::Proposed, 0, &0.into(), "call", &payload);
+    let mut env = record(&program.environment);
     for (v, w) in values {
         let key = &vars.list[*v].key;
-        if key.env {
-            set_path(&mut env, &key.segments, w);
-        } else if key.segments == ["tool_call_id"] {
-            let Witness::Value(Value::String(s)) = w else { panic!("tool_call_id") };
-            tool_call_id = s.clone();
-        } else {
-            set_path(&mut event, &key.segments, w);
-        }
+        set_path(if key.env { &mut env } else { &mut event.value }, &key.segments, w);
     }
-    let Value::Record(payload) = event else { unreachable!() };
-    Input {
-        event: Event {
-            tool: schema.name.clone(),
-            status: EventStatus::Proposed,
-            step: 0,
-            timestamp: 0.into(),
-            tool_call_id,
-            payload,
-        },
-        history: Vec::new(),
-        environment: env,
-    }
+    CoreInput { event, history: Vec::new(), environment: env }
 }
 
-/// For each policy and outcome the checker calls reachable without opaque
-/// parts, replays a model through `evaluate_ir`. Returns models replayed.
-fn replay(program: &CompiledPolicyProgramIr) -> usize {
+/// For each rule and outcome the checker calls reachable without opaque
+/// parts, replays a model through `core_ir::evaluate`. Returns models replayed.
+fn replay(program: &CoreProgram) -> usize {
+    let registry = Registry::builtin();
     let mut replayed = 0;
-    for (t, tool) in program.tool_registry.iter().enumerate() {
-        let mut b = Builder::new(tool, program.environment.as_ref());
-        let policies: Vec<(usize, &PolicyRuleIr)> =
-            program.bundle.policies.iter().enumerate().filter(|(_, p)| p.trigger.tool == tool.name).collect();
-        for (index, p) in policies {
+    for tool in tool_names(program) {
+        let (fields, rules) = tool_rules(program, &tool);
+        let mut b = Builder::new(&fields, &program.environment);
+        for (index, p) in rules {
             let Some(o) = outcomes(&mut b, p) else { continue };
             for (dnf, want) in [
                 (&o.not_applicable, Outcome::NotApplicable),
@@ -505,9 +501,9 @@ fn replay(program: &CompiledPolicyProgramIr) -> usize {
                         continue;
                     }
                     let Model { values, .. } = super::formula::model(&b.vars, cube).expect("cubes are satisfiable");
-                    let input = input(program, t, &b.vars, &values);
-                    let got = evaluate_ir(program, &input).policies[index].outcome;
-                    assert_eq!(got, want, "policy {} cube {cube:?}\ninput {input:#?}", p.policy_id);
+                    let input = input(program, &tool, &fields, &b.vars, &values);
+                    let got = evaluate(program, &registry, &input).rules[index].outcome;
+                    assert_eq!(got, want, "rule {} cube {cube:?}\ninput {input:#?}", p.id);
                     replayed += 1;
                 }
             }
@@ -639,50 +635,36 @@ fn random_record(rng: &mut Lcg, fields: &[FieldSchemaIr], pool: &[Value]) -> Val
     Value::Record(fields.iter().filter_map(|f| Some((f.name.clone(), random_value(rng, &f.ty, pool)?))).collect())
 }
 
-fn severity(d: crate::policy_ir::DecisionIr) -> u8 {
-    use crate::policy_ir::DecisionIr::*;
-    match d {
-        Allow => 0,
-        Warn => 1,
-        RequireHumanApproval => 2,
-        Block => 3,
-    }
-}
-
 fn assert_sound(policies: &str, seed: u64) {
-    let (source, program) = program(policies);
-    let report = check_compiled(&program, &source);
+    let (_, program) = program(policies);
+    let registry = Registry::builtin();
+    let report = check_core(&program, &registry);
     let mut pool = Vec::new();
-    for p in &program.bundle.policies {
-        p.trigger.filters.iter().chain(&p.requirements).for_each(|e| literals(e, &mut pool));
+    for p in &program.rules {
+        p.trigger.filters.iter().chain(&p.check).for_each(|e| literals(e, &mut pool));
     }
-    let index = |id: &str| program.bundle.policies.iter().position(|p| p.policy_id == id).unwrap();
+    let index = |id: &str| program.rules.iter().position(|p| p.id == id).unwrap();
+    let decision = registry.output("decision").unwrap();
     let mut rng = Lcg(seed);
-    for (t, tool) in program.tool_registry.iter().enumerate() {
+    for tool in tool_names(&program) {
+        let args = declared_tools(&program.event_kinds).unwrap().into_iter().find(|t| t.name == tool).unwrap().args;
         for _ in 0..400 {
-            let Value::Record(mut payload) = Value::record([("args", random_record(&mut rng, &tool.args, &pool))]) else {
+            let Value::Record(mut payload) = Value::record([("args", random_record(&mut rng, &args, &pool))]) else {
                 unreachable!()
             };
             payload.insert(
                 "metadata".into(),
                 Value::record([("agent_id", rng.pick(&pool).clone()), ("run_id", Value::String("r".into()))]),
             );
-            let env = random_record(&mut rng, program.environment.as_ref().map(|e| e.fields.as_slice()).unwrap_or(&[]), &pool);
-            let input = Input {
-                event: Event {
-                    tool: tool.name.clone(),
-                    status: EventStatus::Proposed,
-                    step: 0,
-                    timestamp: 0.into(),
-                    tool_call_id: "c".into(),
-                    payload,
-                },
+            let env = random_record(&mut rng, &program.environment, &pool);
+            let input = CoreInput {
+                event: tool_event(&tool, ToolStatus::Proposed, 0, &0.into(), "c", &payload),
                 history: Vec::new(),
                 environment: env,
             };
-            let eval = evaluate_ir(&program, &input);
-            let outcome = |id: &str| eval.policies[index(id)].outcome;
-            for f in report.findings.iter().filter(|f| f.tool == tool.name) {
+            let eval = evaluate(&program, &registry, &input);
+            let outcome = |id: &str| eval.rules[index(id)].outcome;
+            for f in report.findings.iter().filter(|f| f.tool == tool) {
                 let p = &f.policies;
                 let ok = match f.kind {
                     FindingKind::DeadPolicy => outcome(&p[0]) == Outcome::NotApplicable,
@@ -692,7 +674,7 @@ fn assert_sound(policies: &str, seed: u64) {
                         !(outcome(&p[0]) == Outcome::Pass && outcome(&p[1]) == Outcome::Pass)
                     }
                     FindingKind::CoveredPolicy => {
-                        let d = |id: &str| eval.policies[index(id)].decision.map(severity);
+                        let d = |id: &str| eval.rules[index(id)].emitted.as_ref().map(|v| decision.severity(v).unwrap());
                         d(&p[0]).is_none() || d(&p[1]) >= d(&p[0])
                     }
                     FindingKind::OutcomeIgnored
@@ -701,7 +683,7 @@ fn assert_sound(policies: &str, seed: u64) {
                     | FindingKind::UnknownAgent
                     | FindingKind::UnusedBinding => true,
                 };
-                assert!(ok, "{} contradicted (tool {t}) by {input:#?}\n{eval:#?}", f.kind.label());
+                assert!(ok, "{} contradicted (tool {tool}) by {input:#?}\n{eval:#?}", f.kind.label());
             }
         }
     }
@@ -726,7 +708,7 @@ fn documented_examples_are_quiet() {
         .collect();
     assert!(blocks.len() > 1);
     let source = blocks.concat();
-    let program = compile_sensys_source(&source, ctx()).unwrap();
-    let report = check_compiled(&program, &source);
+    let program = compile_sensys_core(&source, ctx()).unwrap();
+    let report = check_core(&program, &Registry::builtin());
     assert!(report.findings.is_empty(), "{}", report.render_text());
 }

@@ -52,6 +52,17 @@ impl OutputKind for Decision {
         best.map_or_else(|| default.clone(), |(_, v)| v.clone())
     }
 
+    fn severity(&self, value: &Value) -> Option<i64> {
+        severity(value).map(|s| s as i64)
+    }
+
+    fn render(&self, value: &Value) -> String {
+        match value {
+            Value::String(s) => s.to_uppercase(),
+            other => format!("{other:?}"),
+        }
+    }
+
     fn props(&self) -> CombineProps {
         CombineProps {
             commutative: true,

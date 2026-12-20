@@ -1,15 +1,14 @@
-//! `ExprIr` in a boolean context, as four formulas: when it is TRUE, FALSE,
-//! a MISSING fault or an ERROR fault. Follows `Interpreter::expr` in
-//! `optimizer/reference/ir.rs` for the cases it understands; everything else
-//! is opaque (any of the four), which can only hide warnings, never add them.
+//! A core IR expression in a boolean context, as four formulas: when it is
+//! TRUE, FALSE, a MISSING fault or an ERROR fault. Follows `core_ir::eval`
+//! for the cases it understands; everything else (lets, quantifiers,
+//! arithmetic on paths, functions, any extension) is opaque: any of the
+//! four, which can only hide warnings, never add them.
 use super::domain::{CmpOp, VarType};
 use super::formula::{Dnf, Lit, Res, Var, VarInfo, VarKey, Vars};
 use crate::optimizer::reference::value::{binary, literal, unary};
 use crate::optimizer::reference::Value;
-use crate::policy_ir::{
-    BinaryOpIr, EnvironmentSchemaIr, ExprIr, FieldSchemaIr, PathRootIr, ToolSchemaIr, TypeIr,
-    UnaryOpIr,
-};
+use crate::core_ir::ir::{CoreExpr, PathRoot};
+use crate::policy_ir::{BinaryOpIr, FieldSchemaIr, TypeIr, UnaryOpIr};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Cases {
@@ -26,42 +25,43 @@ impl Cases {
     }
 }
 
-/// Builds formulas for the policies of one tool. Variables are shared by all
-/// of them; each opaque expression gets its own id.
+/// Builds formulas for the rules that apply to one kind of event (one tool,
+/// for tool calls). Variables are shared by all of them; each opaque
+/// expression gets its own id.
 pub(crate) struct Builder<'a> {
     pub vars: Vars,
-    tool: &'a ToolSchemaIr,
-    env: Option<&'a EnvironmentSchemaIr>,
+    event: &'a [FieldSchemaIr],
+    env: &'a [FieldSchemaIr],
     next_opaque: usize,
 }
 
 impl<'a> Builder<'a> {
-    pub fn new(tool: &'a ToolSchemaIr, env: Option<&'a EnvironmentSchemaIr>) -> Self {
-        Self { vars: Vars::default(), tool, env, next_opaque: 0 }
+    pub fn new(event: &'a [FieldSchemaIr], env: &'a [FieldSchemaIr]) -> Self {
+        Self { vars: Vars::default(), event, env, next_opaque: 0 }
     }
 
-    pub fn cases(&mut self, e: &ExprIr) -> Cases {
+    pub fn cases(&mut self, e: &CoreExpr) -> Cases {
         if let Some(value) = fold(e) {
             return Cases::constant(boolean(value));
         }
         let built = match e {
-            ExprIr::Path { root, segments } => self.var(root, segments).map(|v| self.boolean_var(v)),
-            ExprIr::Unary { op: UnaryOpIr::Not, expr } => {
+            CoreExpr::Path { root, segments } => self.var(root, segments).map(|v| self.boolean_var(v)),
+            CoreExpr::Unary { op: UnaryOpIr::Not, expr } => {
                 let c = self.cases(expr);
                 Some(Cases { t: c.f, f: c.t, m: c.m, e: c.e })
             }
-            ExprIr::Unary { op: op @ (UnaryOpIr::Exists | UnaryOpIr::NotExists), expr } => {
+            CoreExpr::Unary { op: op @ (UnaryOpIr::Exists | UnaryOpIr::NotExists), expr } => {
                 self.exists(*op == UnaryOpIr::Exists, expr)
             }
-            ExprIr::Binary { op: BinaryOpIr::And, left, right } => {
+            CoreExpr::Binary { op: BinaryOpIr::And, left, right } => {
                 let (l, r) = (self.cases(left), self.cases(right));
                 self.and(&l, &r)
             }
-            ExprIr::Binary { op: BinaryOpIr::Or, left, right } => {
+            CoreExpr::Binary { op: BinaryOpIr::Or, left, right } => {
                 let (l, r) = (self.cases(left), self.cases(right));
                 self.or(&l, &r)
             }
-            ExprIr::Binary { op, left, right } => self.compare(*op, left, right),
+            CoreExpr::Binary { op, left, right } => self.compare(*op, left, right),
             _ => None,
         };
         built.unwrap_or_else(|| self.opaque())
@@ -103,8 +103,8 @@ impl<'a> Builder<'a> {
     }
 
     /// `path EXISTS`: absent values are FALSE, never a fault.
-    fn exists(&mut self, positive: bool, expr: &ExprIr) -> Option<Cases> {
-        let ExprIr::Path { root, segments } = expr else { return None };
+    fn exists(&mut self, positive: bool, expr: &CoreExpr) -> Option<Cases> {
+        let CoreExpr::Path { root, segments } = expr else { return None };
         let v = self.var(root, segments)?;
         let present = self.lit(Lit::Present(v));
         let absent = self.when_missing(v);
@@ -136,10 +136,10 @@ impl<'a> Builder<'a> {
 
     /// `path op constant` or `constant op path`, and `path IN constant`.
     /// The path is required first, so an absent value is MISSING either way.
-    fn compare(&mut self, op: BinaryOpIr, left: &ExprIr, right: &ExprIr) -> Option<Cases> {
+    fn compare(&mut self, op: BinaryOpIr, left: &CoreExpr, right: &CoreExpr) -> Option<Cases> {
         let (v, constant, swapped) = match (left, right) {
-            (ExprIr::Path { root, segments }, other) => (self.var(root, segments)?, other, false),
-            (other, ExprIr::Path { root, segments }) if !matches!(op, BinaryOpIr::In | BinaryOpIr::NotIn) => {
+            (CoreExpr::Path { root, segments }, other) => (self.var(root, segments)?, other, false),
+            (other, CoreExpr::Path { root, segments }) if !matches!(op, BinaryOpIr::In | BinaryOpIr::NotIn) => {
                 (self.var(root, segments)?, other, true)
             }
             _ => return None,
@@ -188,24 +188,16 @@ impl<'a> Builder<'a> {
         Some(Cases { t, f, m, e })
     }
 
-    /// A variable for `event.args...`, `event.tool_call_id`,
-    /// `event.metadata.agent_id|run_id` or `env...` when it reaches a scalar
-    /// the checker understands through required records only.
-    fn var(&mut self, root: &PathRootIr, segments: &[String]) -> Option<Var> {
+    /// A variable for an `event...` or `env...` path that reaches a scalar
+    /// the checker understands through required records of the declared
+    /// schema only.
+    fn var(&mut self, root: &PathRoot, segments: &[String]) -> Option<Var> {
         let (ty, optional) = match root {
-            PathRootIr::Event => match segments {
-                [args, rest @ ..] if args == "args" => resolve(&self.tool.args, rest)?,
-                [id] if id == "tool_call_id" => (VarType::String, false),
-                // Metadata comes from the payload; treat it as possibly absent.
-                [meta, id] if meta == "metadata" && (id == "agent_id" || id == "run_id") => {
-                    (VarType::String, true)
-                }
-                _ => return None,
-            },
-            PathRootIr::Environment => resolve(&self.env?.fields, segments)?,
+            PathRoot::Event => resolve(self.event, segments)?,
+            PathRoot::Environment => resolve(self.env, segments)?,
             _ => return None,
         };
-        let key = VarKey { env: *root == PathRootIr::Environment, segments: segments.to_vec() };
+        let key = VarKey { env: *root == PathRoot::Environment, segments: segments.to_vec() };
         Some(self.vars.intern(VarInfo { key, ty, optional }))
     }
 }
@@ -236,14 +228,14 @@ fn resolve(fields: &[FieldSchemaIr], segments: &[String]) -> Option<(VarType, bo
 
 /// A constant expression's value, evaluated exactly as the reference does;
 /// `None` when the expression reads anything.
-pub(crate) fn fold(e: &ExprIr) -> Option<Result<Value, Res>> {
+pub(crate) fn fold(e: &CoreExpr) -> Option<Result<Value, Res>> {
     let fault = |f: crate::optimizer::reference::Fault| match f {
         crate::optimizer::reference::Fault::Missing => Res::M,
         crate::optimizer::reference::Fault::Error(_) => Res::E,
     };
     Some(match e {
-        ExprIr::Literal { value } => literal(value).map_err(fault),
-        ExprIr::Array { items } => {
+        CoreExpr::Literal { value } => literal(value).map_err(fault),
+        CoreExpr::Array { items } => {
             let mut out = Vec::new();
             for item in items {
                 match fold(item)? {
@@ -253,7 +245,7 @@ pub(crate) fn fold(e: &ExprIr) -> Option<Result<Value, Res>> {
             }
             Ok(Value::Array(out))
         }
-        ExprIr::Record { fields } => {
+        CoreExpr::Record { fields } => {
             let mut out = std::collections::BTreeMap::new();
             for f in fields {
                 match fold(&f.value)? {
@@ -265,11 +257,11 @@ pub(crate) fn fold(e: &ExprIr) -> Option<Result<Value, Res>> {
             }
             Ok(Value::Record(out))
         }
-        ExprIr::Unary { op, expr } => match fold(expr)? {
+        CoreExpr::Unary { op, expr } => match fold(expr)? {
             Ok(v) => unary(*op, v).map_err(fault),
             Err(r) => Err(r),
         },
-        ExprIr::Binary { op, left, right } => {
+        CoreExpr::Binary { op, left, right } => {
             let l = match fold(left)? {
                 Ok(l) => l,
                 Err(r) => return Some(Err(r)),
@@ -290,9 +282,11 @@ pub(crate) fn fold(e: &ExprIr) -> Option<Result<Value, Res>> {
                 Err(r) => Err(r),
             }
         }
-        ExprIr::Path { .. } | ExprIr::Aggregate { .. } | ExprIr::CollectionQuantifier { .. } => {
-            return None
-        }
+        CoreExpr::Path { .. }
+        | CoreExpr::Quantifier { .. }
+        | CoreExpr::Call { .. }
+        | CoreExpr::GroupKey { .. }
+        | CoreExpr::AggregateValue { .. } => return None,
     })
 }
 

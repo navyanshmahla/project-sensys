@@ -1,23 +1,19 @@
-//! Policy outcomes as formulas, and the warnings drawn from them.
+//! Rule outcomes as formulas, and the warnings drawn from them.
 use super::atoms::Builder;
 use super::formula::{Dnf, Vars};
 use super::report::{CheckReport, Finding, FindingKind, SourceRef, CHECK_FORMAT};
 use super::source::Sources;
-use crate::policy_ir::{CompiledPolicyProgramIr, DecisionIr, PolicyRuleIr};
+use crate::core_ir::ext::{OutputKind, Registry};
+use crate::core_ir::ir::{CoreProgram, Rule};
+use crate::core_ir::tools::matched_tool;
+use crate::core_ir::validate::event_fields;
+use crate::optimizer::reference::value::literal;
+use crate::optimizer::reference::Value;
+use crate::policy_ir::LiteralIr;
 
-fn decision(d: DecisionIr) -> &'static str {
-    match d {
-        DecisionIr::Allow => "ALLOW",
-        DecisionIr::Warn => "WARN",
-        DecisionIr::RequireHumanApproval => "REQUIRE_HUMAN_APPROVAL",
-        DecisionIr::Block => "BLOCK",
-    }
-}
-
-/// When a policy (of the proposed tool) ends in each outcome, following
-/// `Interpreter::policy` in `optimizer/reference/ir.rs`: filters in order
-/// (FALSE: not applicable), then requirements in order (FALSE: FAIL); the
-/// first fault anywhere is MISSING or ERROR.
+/// When a rule ends in each outcome, following `core_ir::eval`: trigger
+/// filters in order (FALSE: not applicable), then checks in order (FALSE:
+/// FAIL); the first fault anywhere is MISSING or ERROR.
 pub(crate) struct Outcomes {
     /// Read by the replay tests.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -30,12 +26,12 @@ pub(crate) struct Outcomes {
     pub applies: Dnf,
 }
 
-/// `None` when a formula outgrew the cap: the policy gets no warnings.
-pub(crate) fn outcomes(b: &mut Builder, p: &PolicyRuleIr) -> Option<Outcomes> {
+/// `None` when a formula outgrew the cap: the rule gets no warnings.
+pub(crate) fn outcomes(b: &mut Builder, p: &Rule) -> Option<Outcomes> {
     let mut prefix = Dnf::verum();
     let (mut not_applicable, mut fail) = (Dnf::falsum(), Dnf::falsum());
     let (mut missing, mut error) = (Dnf::falsum(), Dnf::falsum());
-    for (checks, filters) in [(&p.trigger.filters, true), (&p.requirements, false)] {
+    for (checks, filters) in [(&p.trigger.filters, true), (&p.check, false)] {
         for check in checks {
             let c = b.cases(check);
             let vars = &b.vars;
@@ -54,40 +50,51 @@ pub(crate) fn outcomes(b: &mut Builder, p: &PolicyRuleIr) -> Option<Outcomes> {
     Some(Outcomes { not_applicable, pass: prefix, fail, missing, error, applies })
 }
 
-fn same_rule(a: &PolicyRuleIr, b: &PolicyRuleIr) -> bool {
+fn same_rule(a: &Rule, b: &Rule) -> bool {
     a.trigger == b.trigger
-        && a.bindings == b.bindings
-        && a.requirements == b.requirements
-        && a.effects == b.effects
+        && a.lets == b.lets
+        && a.nodes == b.nodes
+        && a.check == b.check
+        && a.case == b.case
+        && a.emit == b.emit
 }
 
-fn severity(d: DecisionIr) -> i8 {
-    match d {
-        DecisionIr::Allow => 0,
-        DecisionIr::Warn => 1,
-        DecisionIr::RequireHumanApproval => 2,
-        DecisionIr::Block => 3,
+fn value(v: &LiteralIr) -> Value {
+    literal(v).unwrap_or(Value::Missing)
+}
+
+/// The output a group of rules emits to, with its kind.
+struct Output<'a> {
+    kind: &'a dyn OutputKind,
+}
+
+impl Output<'_> {
+    fn render(&self, v: &LiteralIr) -> String {
+        self.kind.render(&value(v))
+    }
+    fn severity(&self, v: &LiteralIr) -> Option<i64> {
+        self.kind.severity(&value(v))
     }
 }
 
-/// Each outcome with its decision's severity; not applicable is -1, below
-/// every decision (as in `evaluate_ir`).
-fn decided<'o>(p: &PolicyRuleIr, o: &'o Outcomes) -> [(&'o Dnf, i8, Option<DecisionIr>); 5] {
-    let e = &p.effects;
-    [
+/// Each outcome with its value's severity; not applicable is -1, below every
+/// value (nothing is emitted). `None` when the output kind has no order.
+fn decided<'o>(out: &Output, p: &'o Rule, o: &'o Outcomes) -> Option<[(&'o Dnf, i64, Option<&'o LiteralIr>); 5]> {
+    let c = &p.case;
+    Some([
         (&o.not_applicable, -1, None),
-        (&o.pass, severity(e.on_pass), Some(e.on_pass)),
-        (&o.fail, severity(e.on_fail), Some(e.on_fail)),
-        (&o.missing, severity(e.on_missing), Some(e.on_missing)),
-        (&o.error, severity(e.on_error), Some(e.on_error)),
-    ]
+        (&o.pass, out.severity(&c.pass)?, Some(&c.pass)),
+        (&o.fail, out.severity(&c.fail)?, Some(&c.fail)),
+        (&o.missing, out.severity(&c.missing)?, Some(&c.missing)),
+        (&o.error, out.severity(&c.error)?, Some(&c.error)),
+    ])
 }
 
-/// Whether `a` always decides at least as severely as `b` whenever `b`
-/// applies, so `b` never changes the final decision (the most severe one).
-/// On success, the decisions `a` can make while `b` applies, most severe first.
-fn covers(vars: &Vars, a: (&PolicyRuleIr, &Outcomes), b: (&PolicyRuleIr, &Outcomes)) -> Option<Vec<DecisionIr>> {
-    let (theirs, mine) = (decided(a.0, a.1), decided(b.0, b.1));
+/// Whether `a` always emits at least as severely as `b` whenever `b`
+/// applies, so `b` never changes the combined result (the most severe one).
+/// On success, the values `a` can emit while `b` applies, most severe first.
+fn covers<'r>(out: &Output, vars: &Vars, a: (&'r Rule, &'r Outcomes), b: (&'r Rule, &'r Outcomes)) -> Option<Vec<&'r LiteralIr>> {
+    let (theirs, mine) = (decided(out, a.0, a.1)?, decided(out, b.0, b.1)?);
     for (da, sa, _) in &theirs {
         for (db, sb, _) in &mine[1..] {
             if sa < sb && da.and(vars, db)?.is_sat() {
@@ -95,17 +102,17 @@ fn covers(vars: &Vars, a: (&PolicyRuleIr, &Outcomes), b: (&PolicyRuleIr, &Outcom
             }
         }
     }
-    let mut out: Vec<DecisionIr> = theirs[1..]
+    let mut out_values: Vec<(i64, &LiteralIr)> = theirs[1..]
         .iter()
         .filter(|(da, _, _)| da.and(vars, &b.1.applies).is_none_or(|d| d.is_sat()))
-        .filter_map(|(_, _, d)| *d)
+        .filter_map(|(_, s, d)| d.map(|d| (*s, d)))
         .collect();
-    out.sort_by_key(|d| -severity(*d));
-    out.dedup();
-    Some(out)
+    out_values.sort_by_key(|(s, _)| -s);
+    out_values.dedup_by_key(|(s, _)| *s);
+    Some(out_values.into_iter().map(|(_, d)| d).collect())
 }
 
-/// A finding before grouping. `subject`: the policy (or policy pair) the
+/// A finding before grouping. `subject`: the rule (or rule pair) the
 /// problem is about; `because`: indexes of raw findings it follows from.
 pub(super) struct Raw {
     pub kind: FindingKind,
@@ -117,22 +124,47 @@ pub(super) struct Raw {
     pub because: Vec<usize>,
 }
 
-pub(crate) fn check_program(program: &CompiledPolicyProgramIr, sources: Option<&Sources>) -> CheckReport {
+/// What a rule applies to, for messages: its tool, or else its event kind.
+pub(super) fn subject_label(rule: &Rule) -> String {
+    matched_tool(&rule.trigger.matching).map_or_else(|| rule.trigger.kind.clone(), str::to_string)
+}
+
+pub(crate) fn check_program(program: &CoreProgram, registry: &Registry) -> CheckReport {
+    let sources = Sources::new(program);
     let mut raw: Vec<Raw> = Vec::new();
-    let src = |p: &PolicyRuleIr, filters: bool, requirements: bool| -> Vec<SourceRef> {
-        sources.map(|s| s.refs(&p.policy_id, filters, requirements)).unwrap_or_default()
-    };
-    let ids = |ps: &[&PolicyRuleIr]| ps.iter().map(|p| p.policy_id.clone()).collect::<Vec<_>>();
-    for tool in &program.tool_registry {
-        let policies: Vec<&PolicyRuleIr> =
-            program.bundle.policies.iter().filter(|p| p.trigger.tool == tool.name).collect();
-        let mut b = Builder::new(tool, program.environment.as_ref());
-        // Policies that apply somewhere, with their outcomes.
-        let mut live: Vec<(&PolicyRuleIr, Outcomes)> = Vec::new();
-        let warn = |raw: &mut Vec<Raw>, kind, subject: &[&PolicyRuleIr], policies: &[&PolicyRuleIr], message: String, sources| {
+    let src = |p: &Rule, filters: bool, requirements: bool| -> Vec<SourceRef> { sources.refs(&p.id, filters, requirements) };
+    let ids = |ps: &[&Rule]| ps.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+    // Rules that can apply to the same event and emit to the same output are
+    // checked together: same output, kind and field matches.
+    let mut groups: Vec<Vec<&Rule>> = Vec::new();
+    for rule in &program.rules {
+        match groups.iter_mut().find(|g| {
+            g[0].emit == rule.emit && g[0].trigger.kind == rule.trigger.kind && g[0].trigger.matching == rule.trigger.matching
+        }) {
+            Some(group) => group.push(rule),
+            None => groups.push(vec![rule]),
+        }
+    }
+    for rules in groups {
+        let first = rules[0];
+        let Some(kind) = program
+            .outputs
+            .iter()
+            .find(|o| o.name == first.emit)
+            .and_then(|o| registry.output(&o.kind))
+        else {
+            continue;
+        };
+        let out = Output { kind };
+        let Some(fields) = event_fields(program, &first.trigger.kind, &first.trigger.matching) else { continue };
+        let label = subject_label(first);
+        let mut b = Builder::new(&fields, &program.environment);
+        // Rules that apply somewhere, with their outcomes.
+        let mut live: Vec<(&Rule, Outcomes)> = Vec::new();
+        let warn = |raw: &mut Vec<Raw>, kind, subject: &[&Rule], policies: &[&Rule], message: String, sources| {
             raw.push(Raw {
                 kind,
-                tool: tool.name.clone(),
+                tool: label.clone(),
                 policies: ids(policies),
                 message,
                 sources,
@@ -142,12 +174,12 @@ pub(crate) fn check_program(program: &CompiledPolicyProgramIr, sources: Option<&
             raw.len() - 1
         };
 
-        for (i, &p) in policies.iter().enumerate() {
-            let id = &p.policy_id;
-            if let Some(&earlier) = policies[..i].iter().find(|q| same_rule(q, p)) {
-                let mut refs = sources.map(|s| s.decl(&earlier.policy_id)).unwrap_or_default();
-                refs.extend(sources.map(|s| s.decl(id)).unwrap_or_default());
-                let message = format!("`{id}` is identical to `{}`", earlier.policy_id);
+        for (i, &p) in rules.iter().enumerate() {
+            let id = &p.id;
+            if let Some(&earlier) = rules[..i].iter().find(|q| same_rule(q, p)) {
+                let mut refs = sources.decl(&earlier.id);
+                refs.extend(sources.decl(id));
+                let message = format!("`{id}` is identical to `{}`", earlier.id);
                 warn(&mut raw, FindingKind::DuplicatePolicy, &[p], &[p, earlier], message, refs);
                 continue;
             }
@@ -157,31 +189,30 @@ pub(crate) fn check_program(program: &CompiledPolicyProgramIr, sources: Option<&
                 warn(&mut raw, FindingKind::DeadPolicy, &[p], &[p], message, src(p, true, false));
                 continue;
             }
-            if !p.requirements.is_empty() {
+            if !p.check.is_empty() {
                 if !o.pass.is_sat() {
                     let message = format!(
                         "`{id}` can never pass: whenever it applies, its requirements fail{}, so ON PASS {} is unreachable",
                         if o.missing.is_sat() || o.error.is_sat() { " or fault" } else { "" },
-                        decision(p.effects.on_pass)
+                        out.render(&p.case.pass)
                     );
                     warn(&mut raw, FindingKind::NeverPasses, &[p], &[p], message, src(p, true, true));
                 } else if !o.fail.is_sat() && !o.missing.is_sat() && !o.error.is_sat() {
                     let message = format!("`{id}` can never fail: whenever it applies, its requirements hold");
                     warn(&mut raw, FindingKind::NeverFails, &[p], &[p], message, src(p, true, true));
                 }
-                if p.effects.on_pass == p.effects.on_fail {
+                if p.case.pass == p.case.fail {
                     let message = format!(
                         "`{id}` decides {} on both PASS and FAIL, so its requirements never change the decision",
-                        decision(p.effects.on_pass)
+                        out.render(&p.case.pass)
                     );
-                    let refs = sources.map(|s| s.effects(id)).unwrap_or_default();
-                    warn(&mut raw, FindingKind::OutcomeIgnored, &[p], &[p], message, refs);
+                    warn(&mut raw, FindingKind::OutcomeIgnored, &[p], &[p], message, sources.effects(id));
                 }
             }
             live.push((p, o));
         }
 
-        // Covered policies. When two cover each other, the later one is
+        // Covered rules. When two cover each other, the later one is
         // reported as covered by the earlier.
         let vars = &b.vars;
         let mut covered: Vec<(usize, usize, usize)> = Vec::new(); // (covered, by, finding)
@@ -190,17 +221,17 @@ pub(crate) fn check_program(program: &CompiledPolicyProgramIr, sources: Option<&
                 if i == j {
                     return None;
                 }
-                let decisions = covers(vars, (pa, oa), (pb, ob))?;
-                let mutual = covers(vars, (pb, ob), (pa, oa)).is_some();
-                (!mutual || i < j).then_some((i, decisions))
+                let values = covers(&out, vars, (pa, oa), (pb, ob))?;
+                let mutual = covers(&out, vars, (pb, ob), (pa, oa)).is_some();
+                (!mutual || i < j).then_some((i, values))
             });
-            let Some((i, decisions)) = by else { continue };
+            let Some((i, values)) = by else { continue };
             let pa = live[i].0;
-            let names: Vec<&str> = decisions.iter().map(|d| decision(*d)).collect();
+            let names: Vec<String> = values.iter().map(|d| out.render(d)).collect();
             let message = format!(
                 "`{}` never changes the decision: whenever it applies, `{}` already decides {}",
-                pb.policy_id,
-                pa.policy_id,
+                pb.id,
+                pa.id,
                 names.join(" or ")
             );
             let mut refs = src(pb, true, true);
@@ -209,11 +240,11 @@ pub(crate) fn check_program(program: &CompiledPolicyProgramIr, sources: Option<&
             covered.push((j, i, f));
         }
 
-        // Conflicts between policies that can each pass. A conflict that the
-        // coverage of one policy by the other explains is a note under it.
+        // Conflicts between rules that can each pass. A conflict that the
+        // coverage of one rule by the other explains is a note under it.
         for (i, (pa, oa)) in live.iter().enumerate() {
             for (k, (pc, oc)) in live.iter().enumerate().skip(i + 1) {
-                if pa.requirements.is_empty() || pc.requirements.is_empty() || !oa.pass.is_sat() || !oc.pass.is_sat() {
+                if pa.check.is_empty() || pc.check.is_empty() || !oa.pass.is_sat() || !oc.pass.is_sat() {
                     continue;
                 }
                 let Some(both_apply) = oa.applies.and(vars, &oc.applies) else { continue };
@@ -223,12 +254,12 @@ pub(crate) fn check_program(program: &CompiledPolicyProgramIr, sources: Option<&
                 }
                 let message = format!(
                     "`{}` and `{}` can never both pass: whenever both apply, at least one of them fails",
-                    pa.policy_id, pc.policy_id
+                    pa.id, pc.id
                 );
                 let mut refs = src(pa, true, true);
                 refs.extend(src(pc, true, true));
                 let explained = covered.iter().find(|(c, by, _)| (*c, *by) == (k, i) || (*c, *by) == (i, k));
-                let subject: Vec<&PolicyRuleIr> = match explained {
+                let subject: Vec<&Rule> = match explained {
                     Some((c, _, _)) => vec![live[*c].0],
                     None => vec![pa, pc],
                 };
@@ -239,15 +270,15 @@ pub(crate) fn check_program(program: &CompiledPolicyProgramIr, sources: Option<&
             }
         }
     }
-    raw.extend(super::lint::lint(program, sources));
+    raw.extend(super::lint::lint(program, &sources));
     CheckReport { format: CHECK_FORMAT, findings: group(program, raw) }
 }
 
 /// One problem per subject: its most severe finding is the headline, the rest
 /// are notes. Problems are ordered by tier, then by where their first policy
 /// appears in the bundle; notes by tier, then as found.
-fn group(program: &CompiledPolicyProgramIr, raw: Vec<Raw>) -> Vec<Finding> {
-    let position = |id: &str| program.bundle.policies.iter().position(|p| p.policy_id == id).unwrap_or(usize::MAX);
+fn group(program: &CoreProgram, raw: Vec<Raw>) -> Vec<Finding> {
+    let position = |id: &str| program.rules.iter().position(|p| p.id == id).unwrap_or(usize::MAX);
     let mut groups: Vec<(&[String], Vec<usize>)> = Vec::new();
     for (i, r) in raw.iter().enumerate() {
         match groups.iter_mut().find(|(s, _)| *s == r.subject.as_slice()) {

@@ -102,6 +102,34 @@ fn uses(program: &CoreProgram) -> BTreeSet<(ExtKind, String)> {
     used
 }
 
+/// The fields of events of `kind`, narrowed to a variant when `matching`
+/// fixes the kind's key. `None` for an undeclared kind or variant.
+pub(crate) fn event_fields(
+    program: &CoreProgram,
+    kind: &str,
+    matching: &[FieldMatch],
+) -> Option<Vec<FieldSchemaIr>> {
+    let decl = program.event_kinds.iter().find(|k| k.name == kind)?;
+    let mut fields = decl.fields.clone();
+    if let Some(key) = &decl.key {
+        let variant = matching.iter().find_map(|m| match &m.value {
+            LiteralIr::String(s) if m.path.len() == 1 && &m.path[0] == key => Some(s),
+            _ => None,
+        });
+        if let Some(variant) = variant {
+            fields.extend(
+                decl.variants
+                    .iter()
+                    .find(|v| &v.key == variant)?
+                    .fields
+                    .iter()
+                    .cloned(),
+            );
+        }
+    }
+    Some(fields)
+}
+
 /// What an alias is bound to.
 #[derive(Clone)]
 enum AliasSource {

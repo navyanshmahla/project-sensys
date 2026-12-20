@@ -36,6 +36,19 @@ pub(crate) trait OutputKind: Send + Sync {
     fn props(&self) -> CombineProps {
         CombineProps::NONE
     }
+    /// If the kind is an order where `combine` keeps the most severe value,
+    /// each value's rank. The checker uses it to find rules that can never
+    /// change the result; without it those warnings are skipped.
+    fn severity(&self, _value: &Value) -> Option<i64> {
+        None
+    }
+    /// A value as authors write it, for messages.
+    fn render(&self, value: &Value) -> String {
+        match value {
+            Value::String(s) => s.clone(),
+            other => format!("{other:?}"),
+        }
+    }
 }
 
 /// A function over the rows of a group.

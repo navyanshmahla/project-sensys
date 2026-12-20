@@ -332,3 +332,30 @@ fn registry_describes_itself_for_front_ends() {
     assert_eq!(names("functions"), ["len"]);
     assert_eq!(description["functions"][0]["max_args"], 1);
 }
+
+#[test]
+fn the_checker_reads_extension_programs() {
+    let registry = registry();
+    let mut program = program(&registry);
+    // A copy that can never apply: `text` is never both "a" and "b".
+    let mut dead = program.rules[0].clone();
+    dead.id = "dead".into();
+    let text = |s: &str| {
+        binary(
+            BinaryOpIr::Eq,
+            path(PathRoot::Event, &["text"]),
+            lit(LiteralIr::String(s.into())),
+        )
+    };
+    dead.trigger.filters = vec![binary(BinaryOpIr::And, text("a"), text("b"))];
+    program.rules.push(dead);
+    let report = crate::check::check_core(&program, &registry);
+    // `len(...)` and the let are opaque, so the original rule is quiet;
+    // `reward` has no severity, so nothing is reported as covered.
+    let found: Vec<_> = report
+        .findings
+        .iter()
+        .map(|f| (f.kind.label(), f.policies.clone()))
+        .collect();
+    assert_eq!(found, vec![("dead-policy", vec!["dead".to_string()])]);
+}

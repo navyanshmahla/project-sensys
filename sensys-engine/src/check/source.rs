@@ -1,109 +1,90 @@
-//! Source excerpts for findings. PolicyIR carries no spans, so the source is
-//! parsed again; lowering keeps policies, filters and requirements 1:1 and in
-//! order, so the AST's spans line up with the IR by index.
+//! Source excerpts for findings, from the origins front ends record in the
+//! core IR. A program without origins (hand-built, or from an older
+//! artifact) gets findings without excerpts.
 use super::report::SourceRef;
-use crate::frontend::{ast::ProgramAst, parse_sensys};
-use crate::span::SourceSpan;
+use crate::core_ir::ir::{CoreProgram, Origin, RuleOrigins};
 use std::collections::BTreeMap;
 
-struct PolicySource {
-    decl: SourceRef,
-    filters: Vec<SourceRef>,
-    requirements: Vec<SourceRef>,
-    on_pass: SourceRef,
-    on_fail: SourceRef,
-    bindings: BTreeMap<String, SourceRef>,
+pub(crate) struct Sources<'a> {
+    rules: BTreeMap<&'a str, &'a RuleOrigins>,
+    tools: BTreeMap<&'a str, &'a Origin>,
 }
 
-pub(crate) struct Sources {
-    policies: BTreeMap<String, PolicySource>,
-    tools: BTreeMap<String, SourceRef>,
+fn source_ref(policy: &str, origin: &Origin, prefix: &str) -> SourceRef {
+    SourceRef {
+        policy: policy.into(),
+        line: origin.line,
+        column: origin.column,
+        text: format!("{prefix}{}", origin.text),
+    }
 }
 
-impl Sources {
-    pub fn parse(source: &str) -> Option<Self> {
-        let ast: ProgramAst = parse_sensys(source).ok()?;
-        let mut policies = BTreeMap::new();
-        for p in &ast.policies {
-            let at = |span: SourceSpan, prefix: &str| SourceRef {
-                policy: p.id.clone(),
-                line: span.line,
-                column: span.column,
-                text: format!("{prefix}{}", excerpt(source, span)),
-            };
-            policies.insert(
-                p.id.clone(),
-                PolicySource {
-                    decl: at(p.span, ""),
-                    filters: p.trigger.filters.iter().map(|f| at(f.span, "WHERE ")).collect(),
-                    requirements: p.requirements.iter().map(|r| at(r.span, "REQUIRE ")).collect(),
-                    on_pass: at(p.effects.on_pass_span, ""),
-                    on_fail: at(p.effects.on_fail_span, ""),
-                    bindings: p.bindings.iter().map(|b| (b.name.clone(), at(b.span, ""))).collect(),
-                },
-            );
-        }
-        let tools = ast
-            .tools
+impl<'a> Sources<'a> {
+    pub fn new(program: &'a CoreProgram) -> Self {
+        let rules = program
+            .rules
             .iter()
-            .map(|t| {
-                let r = SourceRef {
-                    policy: String::new(),
-                    line: t.span.line,
-                    column: t.span.column,
-                    text: excerpt(source, t.span),
-                };
-                (t.name.clone(), r)
-            })
+            .filter_map(|r| Some((r.id.as_str(), r.origins.as_ref()?)))
             .collect();
-        Some(Self { policies, tools })
+        let mut tools = BTreeMap::new();
+        for kind in &program.event_kinds {
+            for variant in &kind.variants {
+                if let Some(origin) = &variant.origin {
+                    tools.entry(variant.key.as_str()).or_insert(origin);
+                }
+            }
+        }
+        Self { rules, tools }
     }
 
     pub fn refs(&self, policy: &str, filters: bool, requirements: bool) -> Vec<SourceRef> {
-        let Some(p) = self.policies.get(policy) else { return Vec::new() };
+        let Some(o) = self.rules.get(policy) else { return Vec::new() };
         let mut out = Vec::new();
         if filters {
-            out.extend(p.filters.iter().cloned());
+            out.extend(o.filters.iter().map(|f| source_ref(policy, f, "WHERE ")));
         }
         if requirements {
-            out.extend(p.requirements.iter().cloned());
+            out.extend(o.checks.iter().map(|c| source_ref(policy, c, "REQUIRE ")));
         }
         out
     }
 
     /// The `i`th WHERE filter (`filter`) or REQUIRE.
     pub fn check(&self, policy: &str, filter: bool, i: usize) -> Vec<SourceRef> {
-        let Some(p) = self.policies.get(policy) else { return Vec::new() };
-        let list = if filter { &p.filters } else { &p.requirements };
-        list.get(i).cloned().into_iter().collect()
+        let Some(o) = self.rules.get(policy) else { return Vec::new() };
+        let (list, prefix) = if filter { (&o.filters, "WHERE ") } else { (&o.checks, "REQUIRE ") };
+        list.get(i).map(|x| source_ref(policy, x, prefix)).into_iter().collect()
     }
 
     pub fn binding(&self, policy: &str, name: &str) -> Vec<SourceRef> {
-        self.policies.get(policy).and_then(|p| p.bindings.get(name)).cloned().into_iter().collect()
+        self.rules
+            .get(policy)
+            .and_then(|o| o.lets.get(name))
+            .map(|x| source_ref(policy, x, ""))
+            .into_iter()
+            .collect()
     }
 
     pub fn tool(&self, name: &str) -> Vec<SourceRef> {
-        self.tools.get(name).cloned().into_iter().collect()
+        self.tools.get(name).map(|x| source_ref("", x, "")).into_iter().collect()
     }
 
     pub fn decl(&self, policy: &str) -> Vec<SourceRef> {
-        self.policies.get(policy).map(|p| vec![p.decl.clone()]).unwrap_or_default()
+        self.rules
+            .get(policy)
+            .and_then(|o| o.rule.as_ref())
+            .map(|x| source_ref(policy, x, ""))
+            .into_iter()
+            .collect()
     }
 
     /// The `ON PASS` and `ON FAIL` clauses.
     pub fn effects(&self, policy: &str) -> Vec<SourceRef> {
-        self.policies.get(policy).map(|p| vec![p.on_pass.clone(), p.on_fail.clone()]).unwrap_or_default()
+        let Some(o) = self.rules.get(policy) else { return Vec::new() };
+        [&o.pass, &o.fail]
+            .into_iter()
+            .flatten()
+            .map(|x| source_ref(policy, x, ""))
+            .collect()
     }
-}
-
-/// The spanned text on one line, whitespace collapsed (the first line only
-/// for multi-line spans).
-fn excerpt(source: &str, span: SourceSpan) -> String {
-    let text = source.get(span.start..span.end).unwrap_or("");
-    let first = text.lines().next().unwrap_or("");
-    let mut out = first.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.trim_end().contains('\n') {
-        out.push_str(" ...");
-    }
-    out
 }

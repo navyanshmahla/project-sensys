@@ -72,8 +72,9 @@ pub(crate) fn tool_event_kinds(tools: &[ToolSchemaIr]) -> Vec<EventKindDecl> {
         field(
             "metadata",
             object(&[
-                field("agent_id", TypeIr::String, false),
-                field("run_id", TypeIr::String, false),
+                // From the runtime's payload, so possibly absent.
+                field("agent_id", TypeIr::String, true),
+                field("run_id", TypeIr::String, true),
                 field("timestamp", TypeIr::Timestamp, false),
             ]),
             false,
