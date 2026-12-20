@@ -314,6 +314,26 @@ fn without_the_extension_registered_the_program_is_rejected() {
 }
 
 #[test]
+fn a_bad_pattern_is_a_compile_error() {
+    let registry = registry();
+    let matches = |pattern: &str| CoreExpr::Call {
+        function: "matches".into(),
+        args: vec![path(PathRoot::Event, &["text"]), lit(LiteralIr::String(pattern.into()))],
+    };
+    let mut program = program(&registry);
+    program.rules[0].check.push(matches("^ok$"));
+    program.requires.push(registry.reference(ExtKind::Function, "matches").unwrap());
+    validate_schema(&program, &registry).unwrap();
+
+    program.rules[0].check.push(matches("(unclosed"));
+    let errors = validate_schema(&program, &registry).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.to_string().contains("bad pattern `(unclosed`")),
+        "{errors:#?}"
+    );
+}
+
+#[test]
 fn registry_describes_itself_for_front_ends() {
     let description = registry().describe();
     let names = |key: &str| -> Vec<String> {
@@ -329,7 +349,7 @@ fn registry_describes_itself_for_front_ends() {
         names("aggregates"),
         ["count", "distinct_count", "max", "min", "sum"]
     );
-    assert_eq!(names("functions"), ["len"]);
+    assert_eq!(names("functions"), ["len", "matches", "text"]);
     assert_eq!(description["functions"][0]["max_args"], 1);
 }
 

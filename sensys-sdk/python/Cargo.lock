@@ -3401,6 +3401,7 @@ dependencies = [
  "num-bigint",
  "num-integer",
  "num-traits",
+ "regex",
  "rkyv",
  "serde",
  "serde_json",

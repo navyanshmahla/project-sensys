@@ -10,6 +10,7 @@
 //! that does not know a function treats it as opaque and stays silent.
 
 pub(crate) mod aggregate;
+pub(crate) mod function;
 pub(crate) mod output;
 
 use crate::core_ir::value::{EvalResult, Exact, Value};
@@ -17,7 +18,7 @@ use crate::core_ir::ir::TypeIr;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-use super::ir::{ExtKind, ExtRef};
+use super::ir::{CoreExpr, ExtKind, ExtRef};
 
 /// How emitted values of an output combine into one.
 pub(crate) trait OutputKind: Send + Sync {
@@ -87,6 +88,11 @@ pub(crate) trait ScalarFn: Send + Sync {
         1
     }
     fn arity(&self) -> std::ops::RangeInclusive<usize>;
+    /// What a call must look like beyond its argument count, checked when
+    /// a program is validated. Anything is fine by default.
+    fn check(&self, _args: &[CoreExpr]) -> Result<(), String> {
+        Ok(())
+    }
     fn eval(&self, args: Vec<Value>) -> EvalResult<Value>;
     /// The result's type, given the arguments'. Unknown (`any`) by default.
     fn result_type(&self, _args: &[TypeIr]) -> TypeIr {
@@ -130,6 +136,8 @@ impl Registry {
             .with_aggregate(aggregate::builtin::Sum)
             .with_aggregate(aggregate::builtin::Min)
             .with_aggregate(aggregate::builtin::Max)
+            .with_function(function::text::Matches::default())
+            .with_function(function::text::Text)
     }
 
     pub(crate) fn with_output(mut self, ext: impl OutputKind + 'static) -> Self {

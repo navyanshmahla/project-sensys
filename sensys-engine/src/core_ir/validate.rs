@@ -570,6 +570,8 @@ impl<'a> Validator<'a> {
                             f.arity().end(),
                             args.len()
                         ));
+                    } else if let Err(message) = f.check(args) {
+                        self.error(message);
                     }
                 }
                 for arg in args {

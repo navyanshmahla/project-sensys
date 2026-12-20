@@ -127,6 +127,14 @@ class Expr:
     def not_in(self, collection) -> "Expr":
         return Binary("not_in", self, collection)
 
+    def matches(self, pattern: str) -> "Expr":
+        """Whether the regex `pattern` matches anywhere in this string.
+        Patterns are the Rust `regex` dialect (no backreferences or
+        lookaround) and are checked when the program compiles."""
+        if not isinstance(pattern, str):
+            raise SensysError("a pattern is a string")
+        return Call("matches", [self, pattern])
+
 
 def lift(value) -> Expr:
     """A Python value as an expression."""
@@ -323,6 +331,12 @@ def min(value) -> Expr:  # noqa: A001
 
 def max(value) -> Expr:  # noqa: A001
     return Call("@max", [value])
+
+
+def text(value) -> Expr:
+    """A value as text: a string as it is, anything else as JSON with sorted
+    keys, so a pattern can be matched against a whole record."""
+    return Call("text", [value])
 
 
 def call(function: str, *args) -> Expr:

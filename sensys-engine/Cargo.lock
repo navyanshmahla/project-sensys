@@ -3453,6 +3453,7 @@ dependencies = [
  "num-integer",
  "num-traits",
  "proptest",
+ "regex",
  "rkyv",
  "serde",
  "serde_json",

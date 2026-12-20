@@ -28,7 +28,7 @@ from .compiled import (
     load,
     tool_event,
 )
-from .expr import Expr, all, any, array, call, count, env, event, max, min, none, record, sum
+from .expr import Expr, all, any, array, call, count, env, event, max, min, none, record, sum, text
 from .program import Program, Tool
 from .query import Builder, Query, Source
 from .types import Any, Array, Boolean, Duration, Null, Number, Object, Optional, String, Timestamp, Type
@@ -40,5 +40,5 @@ __all__ = [
     "Object", "Optional", "OutputExplanation", "Program", "Query", "Report", "RuleResult", "Runtime", "Session", "SensysError", "Source", "String",
     "Timestamp", "Tool", "TraceReport", "Type", "Warning",
     "all", "any", "array", "call", "count", "duration", "env", "event", "load", "max", "min", "none",
-    "percent", "record", "sum", "tool_event",
+    "percent", "record", "sum", "text", "tool_event",
 ]
