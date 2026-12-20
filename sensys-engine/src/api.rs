@@ -165,7 +165,9 @@ pub fn strip_origins(program: &str) -> ApiResult {
 
 /// The artifact as canonical CBOR.
 pub fn to_cbor(program: &str) -> Result<Vec<u8>, String> {
-    let program = load(program)?;
-    crate::artifact::to_canonical_cbor(&json!({ "format": CORE_FORMAT, "program": program }))
+    // Through the typed artifact, never a generic JSON value: the canonical
+    // bytes must not depend on how serde_json represents numbers.
+    crate::Compiled(load(program)?)
+        .to_cbor()
         .map_err(|e| message(e.to_string()))
 }

@@ -213,6 +213,19 @@ POLICY p { WHEN pay.PROPOSED REQUIRE event.args.amount <= env.limit ON PASS ALLO
     assert_eq!(outcome(json!({"amount": "5/2"})), "allow");
     assert_eq!(outcome(json!({"amount": 2.500001})), "block");
     assert_eq!(outcome(json!({"amount": 0.1, "note": null})), "allow");
+    // A number keeps every digit of its JSON text; nothing passes through a
+    // float. This one is above the limit by 1e-22.
+    let exact = |amount: &str| -> Json {
+        let input = format!(
+            r#"{{"event": {{"tool": "pay", "step": 1, "timestamp": 5, "tool_call_id": "c1", "args": {{"amount": {amount}}}}}}}"#
+        );
+        serde_json::from_str(&api::evaluate(&program, &input).unwrap()).unwrap()
+    };
+    assert_eq!(exact("2.5000000000000000000001")["outputs"]["decision"], "block");
+    assert_eq!(exact("2.5000000000000000000000")["outputs"]["decision"], "allow");
+    assert_eq!(exact("-123456789012345678901234567890")["outputs"]["decision"], "allow");
+    // Exponents are not exact decimal text, so they are refused.
+    assert_eq!(exact("1e0")["malformed"][0]["reason"], "schema");
     // A schema violation is a malformed event: the malformed decision
     // (BLOCK by default), the reason, and no rule ran.
     for (bad, why) in [

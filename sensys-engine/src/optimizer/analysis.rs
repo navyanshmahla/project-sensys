@@ -2085,13 +2085,10 @@ mod tests {
             },
         );
         let a = analyze(&p).unwrap();
-        for i in 1..5 {
-            assert_eq!(
-                a.policies[0].nodes[i].properties.cardinality,
-                CardinalityBound::Known(0)
-            );
+        for node in &a.policies[0].nodes[1..5] {
+            assert_eq!(node.properties.cardinality, CardinalityBound::Known(0));
             // Forward facts stay conservative: the key can fail.
-            assert!(a.policies[0].nodes[i].properties.may_error);
+            assert!(node.properties.may_error);
         }
         // Existence demands no ordering, so the failing key is never an obligation.
         assert!(!a.policies[0].nodes[1].evaluation.preserve_errors);

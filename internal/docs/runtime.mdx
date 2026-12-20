@@ -137,6 +137,45 @@ faulted. Malformed proposals and rejected history events are counted and
 listed separately. Malformed proposals do not count towards any policy's
 outcomes, since no policy ran. `--format json` gives the same report as JSON.
 
+## Incremental backend (in progress)
+
+The incremental backend is built on [DBSP](https://docs.rs/dbsp), in
+`src/runtime/dbsp/`, behind the `dbsp` cargo feature:
+
+```bash
+cargo test --features dbsp
+```
+
+- **Opt-in.** DBSP brings in about 460 crates and roughly two minutes of
+  clean compile time. The compiler, the checker, the reference backend and
+  the Python package build without it.
+- **Toolchain.** DBSP needs Rust 1.96.1 or newer, and rustc 1.98.1 crashes
+  while compiling it. `rust-toolchain.toml` pins the repo to 1.100.1.
+- **Values as bytes.** DBSP stores rows with rkyv, which cannot hold our big
+  rationals. `dbsp/data.rs` writes each value in a canonical byte form: two
+  values are equal exactly when their bytes are equal, so the bytes work as
+  index and group keys. Byte order is not value order; anything that needs
+  value order decodes first.
+- **Design.** DBSP maintains what depends only on a session's history when
+  events are appended. A decision looks its rows up by key and finishes with
+  the reference evaluator. One circuit serves every session; the session id
+  is part of every key.
+
+First measurements, from a throwaway circuit with our row type (one index
+and one running sum per key, 200-byte events, 1,000 sessions, one worker
+thread, an Apple M-series laptop). They show the costs are in a usable range;
+they are not a benchmark of the backend, which does not exist yet.
+
+| What | Cost |
+|---|---|
+| Append, one event per transaction | about 35 µs |
+| Append, 1,000 events per transaction | about 1 µs per event |
+| Decision-side lookup in a maintained view | about 0.13 µs |
+| Building the circuit | about 4 ms |
+
+More worker threads made single-event transactions slower (about 100 µs with
+four), so the backend starts with one.
+
 ## From Python
 
 See the [Python SDK](/docs/python-sdk#sessions-and-traces):

@@ -1,0 +1,5 @@
+# dbsp (the `dbsp` feature of sensys-engine) needs Rust 1.96.1 or newer, and
+# rustc 1.98.1 crashes while compiling it. One pinned toolchain for the repo.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy"]

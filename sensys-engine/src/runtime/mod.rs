@@ -13,6 +13,10 @@
 //!
 //! This type speaks JSON (see `core_ir::io`), like `crate::api`.
 
+// Only its tests use it until the backend is built on it.
+#[cfg(feature = "dbsp")]
+#[allow(dead_code)]
+mod dbsp;
 mod reference;
 mod trace;
 

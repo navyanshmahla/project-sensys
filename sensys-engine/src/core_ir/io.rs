@@ -2,9 +2,10 @@
 //!
 //! Decoding follows the declared schema, and is strict. Unknown fields and
 //! wrong types are errors, and so is a missing required field.
-//! - Numbers are exact. Integers and floats are read from their JSON text
-//!   (`0.1` is 1/10), and strings may be decimals (`"1.5"`) or fractions
-//!   (`"3/20"`).
+//! - Numbers are exact. A JSON number is read from its own text with every
+//!   digit kept (`0.1` is 1/10; serde_json's `arbitrary_precision`), and
+//!   strings may be decimals (`"1.5"`) or fractions (`"3/20"`). Exponent
+//!   notation (`1e5`) is refused.
 //! - Timestamps and durations are integer nanoseconds.
 //! - An absent optional field is MISSING.
 //!
