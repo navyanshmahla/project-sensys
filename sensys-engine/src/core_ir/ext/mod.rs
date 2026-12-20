@@ -60,6 +60,11 @@ pub(crate) trait AggregateFn: Send + Sync {
     /// `values` holds the argument for each row, or `None` when the call has
     /// no argument. `rows` is the group size.
     fn eval(&self, values: Option<Vec<Value>>, rows: usize) -> EvalResult<Value>;
+    /// The result's type, given the argument's (`None` without one). Used to
+    /// type lets; unknown (`any`) by default.
+    fn result_type(&self, _argument: Option<&TypeIr>) -> TypeIr {
+        TypeIr::Any
+    }
     /// Whether it can be maintained by adding and removing rows. Unknown by default.
     fn linear(&self) -> bool {
         false
@@ -74,6 +79,10 @@ pub(crate) trait ScalarFn: Send + Sync {
     }
     fn arity(&self) -> std::ops::RangeInclusive<usize>;
     fn eval(&self, args: Vec<Value>) -> EvalResult<Value>;
+    /// The result's type, given the arguments'. Unknown (`any`) by default.
+    fn result_type(&self, _args: &[TypeIr]) -> TypeIr {
+        TypeIr::Any
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

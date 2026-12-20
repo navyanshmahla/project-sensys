@@ -11,9 +11,10 @@ use super::ast::*;
 use super::query::{
     aggregate, collect_aggregates, plan_query, Join, OrderKey, Query, Relation, SelectMode, Source,
 };
-use super::semantic::{SemanticModel, SemanticType, ValidatedProgram};
+use super::semantic::{SemanticModel, ValidatedProgram};
 use crate::core_ir::ext::output::decision as decision_output;
 use crate::core_ir::ext::Registry;
+use crate::core_ir::infer;
 use crate::core_ir::ir::NodeId;
 use crate::core_ir::ir::*;
 use crate::core_ir::tools::{tool_event_kinds, tool_trigger, ToolStatus};
@@ -90,6 +91,8 @@ pub(crate) fn lower_core(
                 model,
                 source,
                 policy: p,
+                event_kinds: &event_kinds,
+                environment: &environment,
                 nodes: Vec::new(),
                 lets: Vec::new(),
             }
@@ -139,6 +142,8 @@ struct Lowerer<'a> {
     model: &'a SemanticModel,
     source: &'a str,
     policy: &'a PolicyAst,
+    event_kinds: &'a [EventKindDecl],
+    environment: &'a [FieldSchemaIr],
     nodes: Vec<Node>,
     /// Lets lowered so far, with their types.
     lets: Vec<Let>,
@@ -160,19 +165,25 @@ impl Lowerer<'_> {
             .iter()
             .map(|e| self.plain(e))
             .collect::<Result<_, _>>()?;
+        let trigger = tool_trigger(&p.trigger.tool, filters);
+        let registry = Registry::builtin();
+        let ctx = infer::Context {
+            event_kinds: self.event_kinds,
+            environment: self.environment,
+            registry: &registry,
+        };
         for binding in &p.bindings {
-            let ty = self
-                .model
-                .binding_types
-                .get(&(p.id.clone(), binding.name.clone()))
-                .ok_or_else(|| {
-                    self.error(
-                        format!("missing validated type for binding `{}`", binding.name),
-                        binding.span,
-                    )
-                })?;
-            let result_type = lower_semantic_type(ty);
             let root = self.query(&binding.query)?;
+            let result_type = infer::let_type(&ctx, &trigger, &self.lets, &self.nodes, root);
+            #[cfg(test)]
+            if let Some(ty) = self.model.binding_types.get(&(p.id.clone(), binding.name.clone())) {
+                let expected = lower_semantic_type(ty);
+                assert!(
+                    tests::same_type(&result_type, &expected, ""),
+                    "let `{}`: inferred {result_type:?}\nsemantic {expected:?}",
+                    binding.name
+                );
+            }
             self.lets.push(Let {
                 name: binding.name.clone(),
                 root,
@@ -210,7 +221,7 @@ impl Lowerer<'_> {
         Ok(Rule {
             id: p.id.clone(),
             description: p.description.clone().unwrap_or_default(),
-            trigger: tool_trigger(&p.trigger.tool, filters),
+            trigger,
             lets: self.lets,
             nodes: self.nodes,
             check,
@@ -560,7 +571,9 @@ fn lower_type(t: &TypeAst, model: &SemanticModel) -> Result<TypeIr, LowerError> 
         },
     })
 }
-fn lower_semantic_type(t: &SemanticType) -> TypeIr {
+#[cfg(test)]
+fn lower_semantic_type(t: &super::semantic::SemanticType) -> TypeIr {
+    use super::semantic::SemanticType;
     match t {
         SemanticType::String => TypeIr::String,
         SemanticType::Number => TypeIr::Number,
@@ -634,5 +647,33 @@ fn binary(o: BinaryOpAst) -> BinaryOpIr {
         BinaryOpAst::Or => BinaryOpIr::Or,
         BinaryOpAst::In => BinaryOpIr::In,
         BinaryOpAst::NotIn => BinaryOpIr::NotIn,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::core_ir::ir::TypeIr;
+
+    /// Inferred and semantic let types agree, apart from what the core tool
+    /// rows say more precisely: they also have `tool` and `status`, and
+    /// `metadata.agent_id`/`run_id` are optional. Field order is not
+    /// compared.
+    pub(super) fn same_type(inferred: &TypeIr, semantic: &TypeIr, field: &str) -> bool {
+        let loose = matches!(field, "agent_id" | "run_id");
+        match (inferred, semantic) {
+            (TypeIr::Optional { inner }, other) if loose && !matches!(other, TypeIr::Optional { .. }) => {
+                same_type(inner, other, field)
+            }
+            (TypeIr::Optional { inner: a }, TypeIr::Optional { inner: b }) => same_type(a, b, field),
+            (TypeIr::Array { items: a }, TypeIr::Array { items: b }) => same_type(a, b, field),
+            (TypeIr::Object { fields: a }, TypeIr::Object { fields: b }) => {
+                let row = b.iter().any(|f| f.name == "tool_call_id");
+                a.iter().all(|f| {
+                    b.iter().any(|g| g.name == f.name && same_type(&f.ty, &g.ty, &f.name))
+                        || (row && matches!(f.name.as_str(), "tool" | "status"))
+                }) && b.iter().all(|g| a.iter().any(|f| f.name == g.name))
+            }
+            (a, b) => a == b,
+        }
     }
 }

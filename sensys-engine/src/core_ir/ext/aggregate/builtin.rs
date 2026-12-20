@@ -4,9 +4,10 @@
 
 use crate::core_ir::error;
 use crate::core_ir::ext::AggregateFn;
+use crate::core_ir::ir::TypeIr;
+use crate::logical_plan::ir::AggregateIr;
 use crate::optimizer::reference::value::aggregate;
 use crate::optimizer::reference::{EvalResult, Value};
-use crate::logical_plan::ir::AggregateIr;
 
 pub(crate) struct Count;
 pub(crate) struct Sum;
@@ -18,7 +19,17 @@ fn numeric(function: AggregateIr, values: Option<Vec<Value>>, rows: usize) -> Ev
     aggregate(function, values, rows)
 }
 
+/// `min`/`max` of no rows is MISSING.
+fn maybe_number() -> TypeIr {
+    TypeIr::Optional {
+        inner: Box::new(TypeIr::Number),
+    }
+}
+
 impl AggregateFn for Count {
+    fn result_type(&self, _: Option<&TypeIr>) -> TypeIr {
+        TypeIr::Number
+    }
     fn name(&self) -> &'static str {
         "count"
     }
@@ -32,6 +43,9 @@ impl AggregateFn for Count {
 }
 
 impl AggregateFn for Sum {
+    fn result_type(&self, _: Option<&TypeIr>) -> TypeIr {
+        TypeIr::Number
+    }
     fn name(&self) -> &'static str {
         "sum"
     }
@@ -44,6 +58,9 @@ impl AggregateFn for Sum {
 }
 
 impl AggregateFn for Min {
+    fn result_type(&self, _: Option<&TypeIr>) -> TypeIr {
+        maybe_number()
+    }
     fn name(&self) -> &'static str {
         "min"
     }
@@ -53,6 +70,9 @@ impl AggregateFn for Min {
 }
 
 impl AggregateFn for Max {
+    fn result_type(&self, _: Option<&TypeIr>) -> TypeIr {
+        maybe_number()
+    }
     fn name(&self) -> &'static str {
         "max"
     }
