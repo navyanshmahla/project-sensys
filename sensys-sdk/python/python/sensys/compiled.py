@@ -1,0 +1,226 @@
+"""Compiled programs: the core IR artifact, warnings and decisions."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path as FilePath
+
+from . import _native
+from ._native import SensysError
+from .values import Duration, Percent, duration, exact
+
+
+def native(fn, *args):
+    """Call the engine; its JSON error list becomes a readable SensysError
+    with the list in `.errors`."""
+    try:
+        return fn(*args)
+    except SensysError as e:
+        try:
+            errors = json.loads(e.args[0])
+        except (ValueError, IndexError, TypeError):
+            raise
+        lines = []
+        for err in errors:
+            if "rendered" in err:
+                lines.append(err["rendered"].rstrip())
+                continue
+            where = ""
+            if "line" in err:
+                where = f"{err.get('file', '<source>')}:{err['line']}: "
+            scope = " ".join(f"{k} `{err[k]}`" for k in ("rule", "query") if err.get(k))
+            lines.append(f"{where}{scope + ': ' if scope else ''}{err['message']}")
+        error = SensysError("\n".join(lines))
+        error.errors = errors
+        raise error from None
+
+
+class Missing:
+    """A value that is absent (MISSING), as opposed to null."""
+
+    def __repr__(self):
+        return "MISSING"
+
+
+MISSING = Missing()
+
+
+def _decode(value):
+    if isinstance(value, dict):
+        if "$number" in value:
+            n = Fraction(value["$number"])
+            return n.numerator if n.denominator == 1 else n
+        if "$timestamp" in value:
+            return int(value["$timestamp"])
+        if "$duration" in value:
+            return Duration(int(value["$duration"]))
+        if "$missing" in value:
+            return MISSING
+        return {k: _decode(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_decode(v) for v in value]
+    return value
+
+
+def _encode(value):
+    """A Python value as evaluation input: exact numbers, nanosecond times."""
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value  # read from its JSON text, so 0.1 is 1/10
+    if isinstance(value, (Fraction, Decimal, Percent)):
+        n = exact(value)
+        return f"{n.numerator}/{n.denominator}"
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            raise SensysError("timestamps must be timezone-aware datetimes (or integer nanoseconds)")
+        delta = value - datetime(1970, 1, 1, tzinfo=timezone.utc)
+        return (delta.days * 86_400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1_000
+    if isinstance(value, (timedelta, Duration)):
+        return duration(value).nanoseconds
+    if isinstance(value, dict):
+        return {k: _encode(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_encode(v) for v in value]
+    raise SensysError(f"{value!r} cannot be passed to evaluate()")
+
+
+def tool_event(
+    tool: str,
+    *,
+    step: int,
+    timestamp,
+    status: str = "proposed",
+    tool_call_id: str | None = None,
+    args: dict | None = None,
+    result: dict | None = None,
+    error=None,
+    agent_id: str | None = None,
+    run_id: str | None = None,
+) -> dict:
+    """One tool call, for `Compiled.evaluate`. `timestamp` is a timezone-aware
+    datetime or integer nanoseconds."""
+    event = {
+        "tool": tool,
+        "status": status,
+        "step": step,
+        "timestamp": timestamp,
+        "tool_call_id": tool_call_id or f"{tool}-{step}",
+        "args": args or {},
+    }
+    if status == "completed":
+        event["result"] = result or {}
+    elif result is not None:
+        raise SensysError("only completed calls have a result")
+    if error is not None:
+        event["error"] = error
+    for key, value in (("agent_id", agent_id), ("run_id", run_id)):
+        if value is not None:
+            event[key] = value
+    return event
+
+
+@dataclass(frozen=True)
+class RuleResult:
+    id: str
+    outcome: str  # not_applicable, pass, fail, missing, error
+    emitted: object
+    fault: object
+
+
+@dataclass(frozen=True)
+class Decision:
+    """The result of one decision."""
+
+    outputs: dict
+    rules: list
+
+    @property
+    def decision(self) -> str:
+        return self.outputs["decision"]
+
+
+@dataclass(frozen=True)
+class Warning:
+    kind: str
+    message: str
+    policies: list
+    primary: bool
+    sources: list  # dicts with file?, line, column, text
+
+
+@dataclass(frozen=True)
+class Report:
+    warnings: list
+    text: str
+
+    def __str__(self):
+        return self.text
+
+    def __len__(self):
+        return sum(1 for w in self.warnings if w.primary)
+
+
+class Compiled:
+    """A compiled program: the core IR artifact `{format, program}`."""
+
+    def __init__(self, artifact: str):
+        self._artifact = artifact
+        self.artifact = json.loads(artifact)
+
+    @property
+    def ir(self) -> dict:
+        """The core IR program."""
+        return self.artifact["program"]
+
+    def to_json(self, indent: int | None = 2) -> str:
+        return json.dumps(self.artifact, indent=indent, sort_keys=True)
+
+    def to_cbor(self) -> bytes:
+        return native(_native.to_cbor, self._artifact)
+
+    def without_origins(self) -> "Compiled":
+        """The same program without source locations, to compare programs
+        written in different front ends."""
+        return Compiled(native(_native.strip_origins, self._artifact))
+
+    def check(self) -> Report:
+        """Compile-time warnings: dead, covered, conflicting policies, ..."""
+        report = json.loads(native(_native.check, self._artifact))
+        warnings = [
+            Warning(f["kind"], f["message"], f["policies"], f["primary"], f.get("sources", []))
+            for f in report["findings"]
+        ]
+        return Report(warnings, report["text"])
+
+    def evaluate(self, event: dict, history=(), env: dict | None = None) -> Decision:
+        """Decide a proposed tool call (see `tool_event`) given earlier calls."""
+        payload = {"event": _encode(event), "history": [_encode(e) for e in history], "environment": _encode(env or {})}
+        result = json.loads(native(_native.evaluate, self._artifact, json.dumps(payload)))
+        return Decision(
+            outputs=_decode(result["outputs"]),
+            rules=[RuleResult(r["id"], r["outcome"], _decode(r["emitted"]), r["fault"]) for r in result["rules"]],
+        )
+
+    def __eq__(self, other):
+        return isinstance(other, Compiled) and self.to_json() == other.to_json()
+
+    __hash__ = None
+
+    def __repr__(self):
+        return f"Compiled({self.ir['id']!r}, {len(self.ir['rules'])} rules)"
+
+
+def load(source: str | FilePath, *, id: str = "default", version: str = "0.1.0", environment_id: str = "default") -> Compiled:
+    """Compile `.sensys` source, given as text or as a path."""
+    path = "<source>"
+    if isinstance(source, FilePath) or (isinstance(source, str) and source.endswith(".sensys") and "\n" not in source):
+        path = str(source)
+        source = FilePath(source).read_text()
+    return Compiled(native(_native.compile_source, source, path, id, version, environment_id))
