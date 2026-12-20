@@ -273,6 +273,12 @@ fn sweep(program: &CoreProgram, seed: u64, cases: usize) -> BTreeMap<String, usi
         };
         let decoded = super::api::api_agrees(&artifact, program, &input);
         *seen.entry(format!("api {}", if decoded { "decoded" } else { "rejected" })).or_default() += 1;
+        let ran = crate::runtime::tests::backend_agrees(
+            crate::runtime::tests::reference(),
+            program,
+            &crate::core_ir::tools::tool_input(&input),
+        );
+        *seen.entry(format!("runtime {}", if ran { "ran" } else { "refused" })).or_default() += 1;
         let result = evaluate_core(program, &input);
         assert_eq!(evaluate_plan(&logical(program), &input), result);
         for p in result.policies {
@@ -289,6 +295,11 @@ fn assert_covers(seen: &BTreeMap<String, usize>, outcomes: &[&str]) {
     assert!(
         count("api decoded") * 4 > count("api decoded") + count("api rejected"),
         "too few random inputs decode through the API: {seen:?}"
+    );
+    // The rest carry wrongly typed values on purpose, which admission refuses.
+    assert!(
+        count("runtime ran") * 4 > count("runtime ran") + count("runtime refused"),
+        "too few random inputs are admitted logs: {seen:?}"
     );
     for outcome in outcomes {
         assert!(

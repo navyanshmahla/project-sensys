@@ -21,6 +21,9 @@ from .compiled import (
     OutputExplanation,
     Report,
     RuleResult,
+    Runtime,
+    Session,
+    TraceReport,
     Warning,
     load,
     tool_event,
@@ -34,8 +37,8 @@ from .values import ALLOW, BLOCK, REQUIRE_HUMAN_APPROVAL, WARN, duration, percen
 __all__ = [
     "ALLOW", "BLOCK", "MISSING", "REQUIRE_HUMAN_APPROVAL", "WARN",
     "Any", "Array", "Boolean", "Builder", "Compiled", "Decision", "Duration", "Expr", "Null", "Number",
-    "Object", "Optional", "OutputExplanation", "Program", "Query", "Report", "RuleResult", "SensysError", "Source", "String",
-    "Timestamp", "Tool", "Type", "Warning",
+    "Object", "Optional", "OutputExplanation", "Program", "Query", "Report", "RuleResult", "Runtime", "Session", "SensysError", "Source", "String",
+    "Timestamp", "Tool", "TraceReport", "Type", "Warning",
     "all", "any", "array", "call", "count", "duration", "env", "event", "load", "max", "min", "none",
     "percent", "record", "sum", "tool_event",
 ]

@@ -391,3 +391,69 @@ fn compile_errors_render_with_source_and_suggestions() {
         assert!(output.stdout.is_empty());
     }
 }
+
+#[test]
+fn eval_replays_traces_from_source_or_artifact() {
+    let source = unique_temp_path("eval.sensys");
+    let artifact = unique_temp_path("eval.json");
+    let trace = unique_temp_path("eval.jsonl");
+    let env = unique_temp_path("eval_env.json");
+    fs::write(
+        &source,
+        "SENSYS 1\nTOOL pay { ARGS { user: string amount: number } RESULT {} }\nENV { limit: number = 100 }\n\
+         POLICY cap { WHEN pay.PROPOSED\n\
+           LET spent = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p WHERE p.args.user == event.args.user\n\
+           REQUIRE spent + event.args.amount <= env.limit ON PASS ALLOW ON FAIL BLOCK }\n\
+         POLICY gate { WHEN pay.PROPOSED WHERE event.args.amount > 0\n\
+           REQUIRE event.args.amount < env.limit ON PASS ALLOW ON FAIL WARN }\n",
+    )
+    .unwrap();
+    fs::write(
+        &trace,
+        r#"{"tool":"pay","step":1,"timestamp":1,"tool_call_id":"a1","run_id":"a","args":{"user":"u","amount":60}}
+{"tool":"pay","status":"completed","step":2,"timestamp":2,"tool_call_id":"a1","run_id":"a","args":{"user":"u","amount":60},"result":{}}
+{"tool":"pay","step":3,"timestamp":3,"tool_call_id":"a3","run_id":"a","args":{"user":"u","amount":50}}
+{"tool":"wire","step":4,"timestamp":4,"tool_call_id":"a4","run_id":"a","args":{}}
+"#,
+    )
+    .unwrap();
+    fs::write(&env, r#"{"limit": 0}"#).unwrap();
+    let sensys = || Command::new(env!("CARGO_BIN_EXE_sensys"));
+
+    let text = sensys().arg("eval").arg(&source).arg(&trace).output().unwrap();
+    assert!(text.status.success(), "{}", stderr(&text));
+    let out = String::from_utf8_lossy(&text.stdout).to_string();
+    assert!(out.starts_with("4 events, 1 sessions: 2 decided, 1 malformed, 1 appended, 0 rejected\ndecision: allow 1, block 2\n"), "{out}");
+    assert!(out.contains(&format!("{}:3 session a step 3 (fail)", trace.display())), "{out}");
+    assert!(out.contains("step 4: unknown tool `wire`"), "{out}");
+    assert!(text.stderr.is_empty(), "{}", stderr(&text));
+
+    // The compiled artifact gives the same report as the source.
+    let compiled = sensys().arg("compile").arg(&source).arg("--out").arg(&artifact).output().unwrap();
+    assert!(compiled.status.success(), "{}", stderr(&compiled));
+    let json = |program: &PathBuf| {
+        let output = sensys().arg("eval").arg(program).arg(&trace).args(["--format", "json"]).output().unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let report = json(&artifact);
+    assert_eq!(report, json(&source));
+    assert_eq!(report["rules"][0]["fail"], 1);
+    assert_eq!(report["outputs"]["decision"]["block"], 2);
+
+    // Deployment values: with limit 0 `gate` can never pass, and nothing does.
+    let deployed = sensys().arg("eval").arg(&source).arg(&trace).arg("--env").arg(&env).output().unwrap();
+    assert!(deployed.status.success());
+    assert!(stderr(&deployed).contains("warning[never-passes]"), "{}", stderr(&deployed));
+    assert!(String::from_utf8_lossy(&deployed.stdout).contains("decision: block 3\n"));
+
+    // Errors: a bad environment, and a line that is not an event.
+    fs::write(&env, r#"{"limit": "x"}"#).unwrap();
+    let bad_env = sensys().arg("eval").arg(&source).arg(&trace).arg("--env").arg(&env).output().unwrap();
+    assert_eq!(bad_env.status.code(), Some(1));
+    assert!(stderr(&bad_env).contains("environment.limit"), "{}", stderr(&bad_env));
+    fs::write(&trace, "{\"tool\": \"pay\"}\n").unwrap();
+    let bad_line = sensys().arg("eval").arg(&source).arg(&trace).output().unwrap();
+    assert_eq!(bad_line.status.code(), Some(1));
+    assert!(stderr(&bad_line).contains(":1: "), "{}", stderr(&bad_line));
+}

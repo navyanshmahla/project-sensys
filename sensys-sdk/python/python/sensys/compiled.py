@@ -223,12 +223,7 @@ class Compiled:
 
     def check(self) -> Report:
         """Compile-time warnings: dead, covered, conflicting policies, ..."""
-        report = json.loads(native(_native.check, self._artifact))
-        warnings = [
-            Warning(f["kind"], f["message"], f["policies"], f["primary"], f.get("sources", []))
-            for f in report["findings"]
-        ]
-        return Report(warnings, report["text"])
+        return _report(native(_native.check, self._artifact))
 
     def evaluate(self, event: dict, history=(), env: dict | None = None) -> Decision:
         """Decide a proposed tool call (see `tool_event`) given earlier calls.
@@ -240,6 +235,19 @@ class Compiled:
         result = json.loads(native(_native.evaluate, self._artifact, json.dumps(payload)))
         return _decision(result)
 
+    def runtime(self, env: dict | None = None) -> "Runtime":
+        """Load the program for a deployment whose environment is `env`.
+        The runtime keeps each session's history (see `Runtime`)."""
+        return Runtime(self, env)
+
+    def session(self, id: str = "", env: dict | None = None) -> "Session":
+        """One session on a new runtime: `compiled.runtime(env).session(id)`."""
+        return self.runtime(env).session(id)
+
+    def eval_traces(self, *paths, env: dict | None = None, max_examples: int = 5) -> "TraceReport":
+        """Replay recorded traces (see `Runtime.replay`) on a new runtime."""
+        return self.runtime(env).replay(*paths, max_examples=max_examples)
+
     def __eq__(self, other):
         return isinstance(other, Compiled) and self.to_json() == other.to_json()
 
@@ -247,6 +255,77 @@ class Compiled:
 
     def __repr__(self):
         return f"Compiled({self.ir['id']!r}, {len(self.ir['rules'])} rules)"
+
+
+def _report(text: str) -> Report:
+    report = json.loads(text)
+    warnings = [
+        Warning(f["kind"], f["message"], f["policies"], f["primary"], f.get("sources", []))
+        for f in report["findings"]
+    ]
+    return Report(warnings, report["text"])
+
+
+class TraceReport(dict):
+    """What a program decided over recorded traces: counts of events,
+    decisions per output, and per rule its outcomes and first failures.
+    A dict (`report["rules"][0]["fail"]`); `str(report)` is the text form."""
+
+    def __str__(self):
+        return self["text"]
+
+
+class Runtime:
+    """A program loaded for one deployment. It keeps each session's history,
+    so a decision only needs the new event.
+
+    `warnings` is the check report for this deployment: `env` values are
+    known here, so it also finds what only these values make impossible."""
+
+    def __init__(self, compiled: Compiled, env: dict | None = None):
+        self._native = native(_native.Runtime, compiled._artifact, json.dumps(_encode(env or {})))
+        self.warnings = _report(self._native.warnings())
+
+    def session(self, id: str = "") -> "Session":
+        return Session(self, id)
+
+    def decide(self, session: str, event: dict) -> Decision:
+        """Decide a proposed tool call against the session's history. Nothing
+        is stored. A bad event is decided as malformed, as in `evaluate`."""
+        return _decision(json.loads(native(self._native.decide, session, json.dumps(_encode(event)))))
+
+    def append(self, session: str, event: dict) -> None:
+        """Add a completed or failed call to the session's history. Raises
+        `SensysError` when the event cannot follow that history (its step
+        does not increase, its id repeats, it breaks the schema, ...)."""
+        native(self._native.append, session, json.dumps(_encode(event)))
+
+    def close_session(self, session: str) -> None:
+        """Forget a session's history."""
+        self._native.close_session(session)
+
+    def replay(self, *paths, max_examples: int = 5) -> TraceReport:
+        """Replay trace files: JSON Lines, one tool event per line, in
+        recorded order. `run_id` names an event's session. Proposed events
+        are decided; completed and failed events become history."""
+        text = native(self._native.replay, [str(p) for p in paths], max_examples)
+        return TraceReport(json.loads(text))
+
+
+class Session:
+    """One session of a `Runtime`."""
+
+    def __init__(self, runtime: Runtime, id: str):
+        self.runtime, self.id = runtime, id
+
+    def decide(self, event: dict) -> Decision:
+        return self.runtime.decide(self.id, event)
+
+    def append(self, event: dict) -> None:
+        self.runtime.append(self.id, event)
+
+    def close(self) -> None:
+        self.runtime.close_session(self.id)
 
 
 def load(source: str | FilePath, *, id: str = "default", version: str = "0.1.0", environment_id: str = "default") -> Compiled:

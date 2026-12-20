@@ -1,0 +1,144 @@
+---
+title: "Runtime"
+description: "Sessions, decisions with explanations, malformed events, and batch mode over recorded traces."
+---
+
+# Runtime
+
+The runtime loads a compiled program and decides tool calls against each
+session's history. It lives in `sensys-engine/src/runtime/`.
+
+A decision is defined by the reference evaluator (see
+[Core IR](/docs/core-ir#semantics)). The runtime adds the session: it keeps
+the history, so a caller only sends the new event.
+
+<Note>
+The backend today is the **reference backend**: it keeps each session's whole
+log and runs the reference evaluator over it for every decision. It is
+correct and slow, and it is the specification the incremental backend is
+tested against.
+</Note>
+
+## Sessions
+
+A session is one run's event log. The caller names it; in a trace it is the
+event's `run_id`. Sessions never see each other's events.
+
+| Operation | What it does |
+|---|---|
+| `decide(session, event)` | Decides a proposed tool call against the session's log. Stores nothing. |
+| `append(session, event)` | Adds a completed or failed call to the end of the log, or refuses it and changes nothing. |
+| `close_session(session)` | Forgets the session. |
+
+Events are admitted in order: steps strictly increase, ids are unique,
+events fit the declared tool schemas, and they are not later than
+`MAX_LATENESS`. See
+[admission](/docs/core-ir#admission-and-malformed-events).
+
+- An event that cannot be appended is refused with the reasons.
+- A proposal that cannot follow the log is decided as **malformed**: the
+  `MALFORMED_EVENT` decision (BLOCK by default), with no policy run.
+
+Running several tool calls from one model response in order, and counting
+earlier ones as done, is the caller's job: decide one, append its result,
+decide the next.
+
+## What a decision returns
+
+```json
+{
+  "outputs": { "decision": "block" },
+  "rules": [
+    { "id": "cap", "outcome": "fail", "emitted": "block", "fault": null },
+    { "id": "gate", "outcome": "pass", "emitted": "allow", "fault": null }
+  ],
+  "malformed": [],
+  "explanation": {
+    "outputs": {
+      "decision": {
+        "value": "block",
+        "deciding": ["cap"],
+        "overridden": ["gate"],
+        "defaulted": false,
+        "conflict": true
+      }
+    },
+    "notes": []
+  }
+}
+```
+
+- `deciding` lists the policies whose decision is the final one.
+  `overridden` lists those that applied but decided something else.
+- `defaulted` is true when no policy applied and `UNMATCHED_TOOL` decided.
+- `conflict` is true when the policies that applied did not agree. The
+  result is still the most severe decision; the flag only makes the
+  disagreement visible.
+- `malformed` lists why the event was refused, for example
+  `{"reason": "step_not_increasing", "last": 4, "step": 4, "message": "…"}`.
+- `notes` holds remarks that never change the result. `unknown_agent` is
+  added when the program declares `AGENTS` and the event's agent is absent
+  or not listed.
+
+## Deployment environment
+
+Loading a program takes the deployment's `ENV` values as JSON:
+
+- they are checked against the `ENV` schema once: unknown fields and wrong
+  types are errors, and absent fields take their defaults;
+- the checker runs again with those values in place of `env` paths. This
+  finds what only the deployed values make impossible. For example,
+  `REQUIRE event.args.amount < env.limit` can never pass when the deployment
+  sets `limit` to 0. See [Policy Warnings](/docs/sensys-warnings).
+
+## Batch mode
+
+`sensys eval` replays recorded events through a program and reports what it
+would have decided. It needs no running agent, so every policy doubles as a
+test over past runs.
+
+```bash
+sensys eval policy.sensys traces/*.jsonl [--env env.json] [--format text|json] [--max-examples n]
+```
+
+The first argument is `.sensys` source or a compiled artifact. A trace is
+JSON Lines: one tool event per line, in the order it was recorded.
+
+```json
+{"tool":"pay","step":1,"timestamp":1,"tool_call_id":"a1","run_id":"a","args":{"user":"u","amount":60}}
+{"tool":"pay","status":"completed","step":2,"timestamp":2,"tool_call_id":"a1","run_id":"a","args":{"user":"u","amount":60},"result":{}}
+{"tool":"pay","step":3,"timestamp":3,"tool_call_id":"a3","run_id":"a","args":{"user":"u","amount":50}}
+```
+
+- `status` is `proposed` (the default), `completed` or `failed`. Proposed
+  events are decided. Completed and failed events become history.
+- `run_id` names the session. Events without one share one session.
+  Sessions may interleave in a file.
+- `timestamp` is integer nanoseconds. Numbers are exact: `0.1` is 1/10.
+- A line that is not an event (bad JSON, no `step`) stops the replay with
+  an error naming the line.
+
+```text
+3 events, 1 sessions: 2 decided, 0 malformed, 1 appended, 0 rejected
+decision: allow 1, block 1
+1 decisions had rules that disagreed
+
+rule      n/a    pass    fail missing   error deciding
+cap         0       1       1       0       0        2
+gate        0       2       0       0       0        1
+
+cap did not pass, first at:
+  traces/a.jsonl:3 session a step 3 (fail)
+```
+
+For each policy the report counts its outcomes over the decided proposals,
+how often it was a deciding policy, and the first places it failed or
+faulted. Malformed proposals and rejected history events are counted and
+listed separately. Malformed proposals do not count towards any policy's
+outcomes, since no policy ran. `--format json` gives the same report as JSON.
+
+## From Python
+
+See the [Python SDK](/docs/python-sdk#sessions-and-traces):
+`compiled.runtime(env=)`, `runtime.session(id)`, and
+`compiled.eval_traces(paths)`.

@@ -220,6 +220,31 @@ decision.notes                    # e.g. [{"note": "unknown_agent", "agent_id": 
 - `decision.explanation` says which rules decided each output and which were
   overridden. See [Core IR](/docs/core-ir#explanations).
 
+## Sessions and traces
+
+`evaluate` takes the whole history every time. A **runtime** keeps it for
+you, per session:
+
+```python
+runtime = compiled.runtime(env={"daily_refund_limit": 500})
+runtime.warnings                  # check report for these env values
+
+session = runtime.session("run-42")
+decision = session.decide(s.tool_event("send_refund", step=1, timestamp=now, args={...}))
+session.append(s.tool_event("send_refund", status="completed", step=2, timestamp=later, args={...}, result={...}))
+session.close()                   # forget this session
+
+report = compiled.eval_traces("traces/a.jsonl", "traces/b.jsonl", env={...})
+print(report)                     # the text report
+report["rules"][0]["fail"]        # it is also a dict
+```
+
+- `decide` stores nothing. `append` adds a completed or failed call to the
+  session's history, and raises `SensysError` if the event cannot follow it.
+- `compiled.session(id, env=)` is a shortcut for a runtime with one session.
+- Trace files are JSON Lines. See [Runtime](/docs/runtime#batch-mode) for the
+  format and the report.
+
 ## Errors
 
 Build mistakes raise `SensysError`. Errors the engine finds, such as an

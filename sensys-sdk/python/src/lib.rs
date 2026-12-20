@@ -1,12 +1,13 @@
-//! `sensys._native`: the engine's JSON API (`sensys_engine::api`) for the
-//! `sensys` Python package. Every function takes and returns JSON text; an
-//! engine error raises `SensysError` whose argument is the JSON error list.
+//! `sensys._native`: the engine's JSON API (`sensys_engine::api`) and
+//! runtime (`sensys_engine::Runtime`) for the `sensys` Python package.
+//! Everything takes and returns JSON text; an engine error raises
+//! `SensysError` whose argument is the JSON error list.
 
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use sensys_engine::{api, LoweringContext};
+use sensys_engine::{api, LoweringContext, TraceReport};
 
 create_exception!(_native, SensysError, PyException);
 
@@ -72,6 +73,53 @@ fn to_cbor<'py>(py: Python<'py>, program: &str) -> PyResult<Bound<'py, PyBytes>>
     Ok(PyBytes::new(py, &bytes))
 }
 
+/// A loaded program with session state (`sensys_engine::Runtime`).
+#[pyclass(unsendable)]
+struct Runtime(sensys_engine::Runtime);
+
+#[pymethods]
+impl Runtime {
+    #[new]
+    fn new(program: &str, environment: &str) -> PyResult<Self> {
+        sensys_engine::Runtime::open(program, environment)
+            .map(Self)
+            .map_err(SensysError::new_err)
+    }
+
+    /// The check report for this deployment's environment, plus its `text`.
+    fn warnings(&self) -> String {
+        let report = self.0.warnings();
+        let mut json = serde_json::to_value(report).expect("reports serialize");
+        json["text"] = report.render_text().into();
+        json.to_string()
+    }
+
+    fn decide(&mut self, session: &str, event: &str) -> PyResult<String> {
+        raise(self.0.decide(session, event))
+    }
+
+    fn append(&mut self, session: &str, event: &str) -> PyResult<()> {
+        self.0.append(session, event).map_err(SensysError::new_err)
+    }
+
+    fn close_session(&mut self, session: &str) {
+        self.0.close_session(session);
+    }
+
+    /// Replays trace files (JSON Lines) and returns the report, plus its `text`.
+    fn replay(&mut self, paths: Vec<String>, max_examples: usize) -> PyResult<String> {
+        let mut report = TraceReport::new(max_examples);
+        let plain = |text: String| SensysError::new_err(serde_json::json!([{ "message": text }]).to_string());
+        for path in &paths {
+            let file = std::fs::File::open(path).map_err(|e| plain(format!("failed to read `{path}`: {e}")))?;
+            self.0.replay(path, std::io::BufReader::new(file), &mut report).map_err(plain)?;
+        }
+        let mut json: serde_json::Value = serde_json::from_str(&report.to_json()).expect("reports are JSON");
+        json["text"] = report.render_text().into();
+        Ok(json.to_string())
+    }
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SensysError", m.py().get_type::<SensysError>())?;
@@ -83,5 +131,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(registry, m)?)?;
     m.add_function(wrap_pyfunction!(strip_origins, m)?)?;
     m.add_function(wrap_pyfunction!(to_cbor, m)?)?;
+    m.add_class::<Runtime>()?;
     Ok(())
 }

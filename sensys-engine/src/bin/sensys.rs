@@ -1,4 +1,6 @@
-use sensys_engine::{render_diagnostics, sha256_hex, Compiled, LoweringContext, PlanStage};
+use sensys_engine::{
+    render_diagnostics, sha256_hex, Compiled, LoweringContext, PlanStage, Runtime, TraceReport,
+};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,6 +29,7 @@ fn run() -> Result<i32, String> {
         "plan" => plan(args.collect()).map(|_| 0),
         "hash" => hash(args.collect()).map(|_| 0),
         "check" => check(args.collect()),
+        "eval" => eval(args.collect()),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
             Ok(0)
@@ -86,6 +89,99 @@ fn check(args: Vec<String>) -> Result<i32, String> {
 
 /// Compiles `source`, or prints every error (rustc-style, to stderr) and
 /// returns `None`.
+/// Replays recorded traces through a program and reports what it decided.
+fn eval(args: Vec<String>) -> Result<i32, String> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut environment = None;
+    let mut json = false;
+    let mut max_examples = 5;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--env" => {
+                index += 1;
+                environment = Some(PathBuf::from(value_arg(&args, index, "--env")?));
+            }
+            "--format" => {
+                index += 1;
+                json = match value_arg(&args, index, "--format")?.as_str() {
+                    "json" => true,
+                    "text" => false,
+                    other => {
+                        return Err(format!("unknown format `{other}`; expected `text` or `json`"))
+                    }
+                };
+            }
+            "--max-examples" => {
+                index += 1;
+                max_examples = value_arg(&args, index, "--max-examples")?
+                    .parse()
+                    .map_err(|_| "`--max-examples` takes a number".to_string())?;
+            }
+            value if value.starts_with('-') => {
+                return Err(format!("unknown option `{value}`\n\n{}", usage()));
+            }
+            value => paths.push(PathBuf::from(value)),
+        }
+        index += 1;
+    }
+    if paths.len() < 2 {
+        return Err(usage());
+    }
+    let read = |path: &Path| {
+        fs::read_to_string(path).map_err(|err| format!("failed to read `{}`: {err}", path.display()))
+    };
+    let input = paths.remove(0);
+    let text = read(&input)?;
+    // A core IR artifact is JSON; anything else is `.sensys` source.
+    let program = if !text.trim_start().starts_with('{') {
+        let ctx = LoweringContext {
+            policy_bundle_id: infer_bundle_id(&input),
+            version: "0.1.0".into(),
+            environment_id: "default".into(),
+        };
+        let Some(compiled) = compile_or_report(&text, &input, ctx) else {
+            return Ok(1);
+        };
+        String::from_utf8(compiled.to_json().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?
+    } else {
+        text
+    };
+    let environment = match &environment {
+        Some(path) => read(path)?,
+        None => "{}".into(),
+    };
+    let mut runtime = Runtime::open(&program, &environment).map_err(|e| api_error(&e))?;
+    if runtime.warnings().problems() > 0 {
+        eprint!("{}", runtime.warnings().render_text());
+    }
+    let mut report = TraceReport::new(max_examples);
+    for path in &paths {
+        let file = fs::File::open(path)
+            .map_err(|err| format!("failed to read `{}`: {err}", path.display()))?;
+        runtime.replay(&path.display().to_string(), std::io::BufReader::new(file), &mut report)?;
+    }
+    if json {
+        println!("{}", report.to_json());
+    } else {
+        print!("{}", report.render_text());
+    }
+    Ok(0)
+}
+
+/// The messages of a JSON API error list, one per line.
+fn api_error(errors: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(errors) {
+        Ok(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|e| e["message"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => errors.to_string(),
+    }
+}
+
 fn compile_or_report(source: &str, path: &Path, ctx: LoweringContext) -> Option<Compiled> {
     match Compiled::from_source_diagnostics(source, ctx) {
         Ok(compiled) => Some(compiled),
@@ -302,6 +398,7 @@ fn usage() -> String {
   sensys hash <artifact>
   sensys plan <path.sensys> [--stage physical|incremental] [--out plan.json]
   sensys check <path.sensys> [--format text|json]
+  sensys eval <path.sensys|artifact.json> <trace.jsonl>... [--env env.json] [--format text|json] [--max-examples n]
 
 Defaults:
   --format          json
@@ -318,6 +415,10 @@ Notes:
   policies; unguarded tools, unknown agents, unused lets) to stderr; with --deny-warnings it exits 1
   and writes no artifact when there are any.
   check prints only the warnings (text or json) and exits 2 when there are any.
+  eval replays recorded tool events (JSON Lines, one event per line, in recorded order; `run_id` names
+  the session) and reports each policy's outcomes. Proposed events are decided; completed and failed
+  events become history. --env gives the deployment's environment values as JSON; warnings that only
+  those values cause are printed to stderr.
 "#
     .trim()
     .to_string()

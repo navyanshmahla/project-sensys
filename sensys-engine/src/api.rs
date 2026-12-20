@@ -24,11 +24,11 @@ use serde_json::{json, Value as Json};
 /// JSON text, or a JSON array of errors.
 pub type ApiResult = Result<String, String>;
 
-fn errors(items: Vec<Json>) -> String {
+pub(crate) fn errors(items: Vec<Json>) -> String {
     Json::Array(items).to_string()
 }
 
-fn message(text: impl Into<String>) -> String {
+pub(crate) fn message(text: impl Into<String>) -> String {
     errors(vec![json!({ "message": text.into() })])
 }
 
@@ -48,7 +48,7 @@ fn artifact(program: &CoreProgram) -> String {
 }
 
 /// A checked program from an artifact or a bare program.
-fn load(text: &str) -> Result<CoreProgram, String> {
+pub(crate) fn load(text: &str) -> Result<CoreProgram, String> {
     let mut json: Json =
         serde_json::from_str(text).map_err(|e| message(format!("invalid JSON: {e}")))?;
     if let Some(format) = json.get("format") {
