@@ -20,7 +20,7 @@
               "docs/sensys-syntax",
               "docs/sensys-warnings",
               "docs/sensys-examples",
-              "docs/policy-ir",
+              "docs/core-ir",
               "docs/physical-benchmarks",
               "docs/testing/strategy",
               "docs/testing/mutation-testing",

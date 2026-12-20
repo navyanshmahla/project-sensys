@@ -12,7 +12,7 @@ Formal naming:
 Repository layout:
 
 ```text
-sensys-engine/  Rust compiler: frontend, PolicyIR, planner, optimizer, physical plans.
+sensys-engine/  Rust compiler: frontend, core IR, planner, optimizer, physical plans.
 sensys-sdk/     SDKs/adapters for agent frameworks.
 sensys-llm/     NL policy to .sensys compiler assistant.
 internal/       Internal Mintlify docs site and design specs (docs.json + docs/).
@@ -22,7 +22,7 @@ Before editing implementation, read:
 
 ```text
 internal/docs/sensys-syntax.mdx
-internal/docs/policy-ir.mdx
+internal/docs/core-ir.mdx
 internal/docs/sensys-examples.mdx
 ```
 
@@ -30,11 +30,14 @@ Design rules:
 
 - SenSys enforces tool-call policies only. Do not add NL semantic policy
   enforcement.
-- PolicyIR (`sensys-engine/src/policy_ir.rs`, `internal/docs/policy-ir.mdx`) is
-  the canonical artifact. Logical, incremental and physical plans are internal
-  and are always rebuilt from PolicyIR.
-- Every `.sensys` syntax primitive must lower cleanly into PolicyIR.
-- The reference evaluator (`src/optimizer/reference/`) defines policy
+- Core IR (`sensys-engine/src/core_ir/`, `internal/docs/core-ir.mdx`) is the
+  canonical artifact. Logical, incremental and physical plans are internal
+  and are always rebuilt from core IR.
+- Every `.sensys` syntax primitive must lower cleanly into core IR.
+- New features are extensions, not changes to the fixed core: an output kind,
+  aggregate or scalar function is one file in `src/core_ir/ext/` plus one
+  line in `Registry::builtin`. Event kinds are data.
+- The core IR reference evaluator (`src/core_ir/eval/`) defines policy
   semantics. Optimizer rewrites and executors must agree with it.
 - SenSys Engine should be implemented in Rust.
 - Evaluation must be deterministic and literal: exact numbers, total ordering

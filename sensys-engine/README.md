@@ -6,7 +6,8 @@ Implemented:
 
 - `.sensys` lexer and parser (`src/frontend/`)
 - semantic validation against tool, environment and agent schemas
-- lowering to PolicyIR, the canonical artifact (`src/policy_ir.rs`)
+- lowering to core IR, the canonical artifact (`src/core_ir/`), with an
+  extension registry for outputs, aggregates and functions
 - logical planning, rule-based optimization, incremental and physical planning
 - a test-only physical-plan executor with model-based and scaling tests
 

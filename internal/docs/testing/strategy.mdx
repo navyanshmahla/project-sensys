@@ -16,14 +16,20 @@ cargo test
 The integration tests under `tests/`:
 
 - `cli.rs`: command-line behavior, artifact output, and `sensys plan` reports
-- `frontend.rs`: source-to-PolicyIR compilation, validation errors, canonical
-  CBOR, and generated-source robustness (malformed input errors, never panics)
+- `frontend.rs`: source-to-core-IR compilation through the public `Compiled`
+  API, validation errors, canonical CBOR, and generated-source robustness
+  (malformed input errors, never panics)
+- `diagnostics.rs`: multi-error reports and their rendering
 
 Each compiler stage also has in-crate tests next to its code
-(`src/frontend/`, `src/logical_plan/`, `src/optimizer/`,
+(`src/core_ir/`, `src/frontend/`, `src/logical_plan/`, `src/optimizer/`,
 `src/incremental_plan/`, `src/incremental_algebra/`, `src/physical_plan/`).
-The optimizer's tests check every rewrite against the reference evaluator in
-`src/optimizer/reference/`.
+
+The core IR evaluator in `src/core_ir/eval/` is the oracle. The optimizer,
+incremental and physical suites compare their results against it
+(`src/core_ir/tests/oracle.rs`). `src/core_ir/tests/parity.rs` also checks
+the logical-plan evaluator against it over the fixture traces and random
+decisions on the documented examples.
 
 For heavier property runs:
 

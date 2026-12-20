@@ -1,0 +1,248 @@
+---
+title: "Core IR"
+description: "The compiled form of a policy program, how to extend it, and the internal plans built from it."
+---
+
+# Core IR
+
+`sensys compile` lowers a checked `.sensys` file to core IR, defined in
+`sensys-engine/src/core_ir/`. Core IR is the canonical artifact: it is what
+gets serialized (debug JSON or canonical CBOR), hashed and versioned. Other
+front ends, such as the planned Python SDK, compile to the same IR. Everything
+after it is internal and rebuilt from it.
+
+```text
+.sensys ─▶ parse ─▶ check ─▶ lower ─▶ core IR                (canonical artifact)
+                                        │
+                                        ▼
+           logical plan ─▶ optimizer ─▶ incremental plan ─▶ physical plan
+                                                           (internal, rebuilt)
+```
+
+The artifact is `{ "format": "sensys.core.v1", "program": ... }`.
+`program.version` is `1`.
+
+Core IR has two layers:
+
+- **A fixed core** that changes rarely: expressions, query operators over the
+  event log, and the shape of a rule.
+- **Extensions**, named in the IR and given meaning by a registry: output
+  kinds, aggregates and scalar functions. Event kinds are plain data.
+
+A new feature, such as a reward output, is an extension. It does not change
+the core.
+
+## Program
+
+```text
+CoreProgram
+  version          1
+  id, label, environment_id    from the compile context (--bundle-id, --version, --environment-id)
+  event_kinds      [EventKindDecl { name, fields, key?, variants: [{ key, fields }] }]
+  environment      [FieldSchemaIr]            (empty when no ENV)
+  agents           [agent_id]
+  outputs          [OutputDecl { name, kind, default }]
+  rules            [Rule]
+  runtime          { max_lateness?, malformed: { output: value } }
+  requires         [{ kind: output|aggregate|function, name, version }]
+```
+
+- `FieldSchemaIr` is `{ name, type, optional, default? }`. Types are tagged:
+  `{"type": "string"}`, `{"type": "array", "items": ...}`,
+  `{"type": "object", "fields": [...]}`. An optional field (`string?`) has
+  `optional: true` and its type wrapped as `{"type": "optional", "inner": ...}`.
+  An ENV default is a constant expression.
+- An event kind with a `key` is a union: each variant adds its own fields.
+- `requires` lists every extension the program uses, with the version it was
+  built for. Validation rejects a program that uses an unlisted extension, or
+  lists a version the registry does not have.
+- `max_lateness` is nanoseconds as a decimal string. It is omitted when unset,
+  so programs without it keep their hash.
+
+## Rule
+
+```text
+Rule
+  id, description
+  trigger   { kind, matching: [{ path, value }], filters: [CoreExpr] }
+  lets      [Let { name, root: NodeId, result_type }]
+  nodes     [Node { id, op: Op }]       one operator arena per rule
+  check     [CoreExpr]                  all must hold
+  case      { pass, fail, missing, error }
+  emit      output name
+  origins?  source locations, for diagnostics only
+```
+
+A rule applies when the decided event has the trigger's kind, its `matching`
+fields equal the literals, and every filter is true. An applicable rule
+evaluates `check` in order and emits the `case` value for its outcome to the
+`emit` output. A rule that does not apply emits nothing. Each output's kind
+combines the emitted values. When nothing is emitted, the output gets its
+`default`.
+
+## Queries
+
+A `Let` names the root of a small operator graph in the rule's `nodes`.
+Operators read earlier nodes by id.
+
+| Op | Fields | Meaning |
+|---|---|---|
+| `scan` | `kind`, `alias`, `matching`, `window?` | history events of one kind, optionally in a window |
+| `let_ref` | `name`, `alias` | the rows of an earlier array-valued let, with their positions |
+| `filter` | `input`, `predicate` | rows where the predicate is true |
+| `join` | `left`, `right`, `predicate` | pairs where the predicate is true |
+| `aggregate` | `input`, `keys: [{slot, expr}]`, `aggregates: [{slot, function, argument?}]` | one row per group |
+| `sort` | `input`, `keys` | stable sort |
+| `limit` | `input`, `count` | the first `count` rows |
+| `top_k` | `input`, `keys`, `count` | sort and keep `count` rows |
+| `project` | `input`, `expr` | one value per row |
+| `distinct` | `input` | first of each equal value, in order |
+| `materialize` | `input`, `mode: scalar\|optional_single\|array` | the let's value |
+
+- A window is `before { anchor }`, `within_steps { steps }` or
+  `within_duration { nanoseconds }`, relative to the decided event. The two
+  `within` windows only see steps before the decided event.
+- A sort key is an expression, or the `event_step`, `event_id` or `position`
+  of an alias. Front ends add step and id keys so that ordering is total and
+  never depends on storage order: `.sensys` does this for `LATEST`, `FIRST`,
+  `ALL` and `DISTINCT`.
+- `materialize` gives the let its cardinality. For `scalar` and
+  `optional_single`, no row is MISSING and more than one row is ERROR.
+
+## Expressions
+
+`CoreExpr` is tagged by `kind`:
+
+| Kind | Fields |
+|---|---|
+| `literal` | `value`: `string`, `number` (exact `{numerator, denominator}`), `duration` (nanoseconds), `boolean`, `null` |
+| `path` | `root`: `event`, `environment`, `alias(name)`, `let(name)`, `variable(name)`; `segments` |
+| `array`, `record` | items / named fields |
+| `unary` | `not`, `negate`, `positive`, `exists`, `not_exists` |
+| `binary` | `add`, `subtract`, `multiply`, `divide`, `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `and`, `or`, `in`, `not_in` |
+| `quantifier` | `all`, `any`, `none`; `variable`, `collection`, `predicate` |
+| `call` | `function`, `args`: a registered scalar function |
+| `group_key`, `aggregate_value` | `slot`: a result of the nearest `aggregate` below |
+
+Percentages lower to exact numbers (`15%` is `3/20`). Durations lower to
+nanoseconds. New behaviour is added as a `call` to a named function, never as
+a new kind.
+
+## Semantics
+
+The reference evaluator, `core_ir/eval/`, defines what a program means. The
+optimizer's rewrites and every executor are tested against it.
+
+- Numbers are exact rationals. Time is exact nanoseconds.
+- Reading an absent value is MISSING. A type error, division by zero, or a
+  wrong row count is ERROR. A fault decides the rule's outcome (`missing` or
+  `error`) unless it is short-circuited away. `AND`, `OR` and quantifiers
+  short-circuit left to right.
+- Lets are lazy: each is evaluated at most once per decision, and only if
+  something demands it. `x EXISTS` evaluates only what decides whether rows
+  exist, never the ordering keys or the projection.
+- Results never depend on storage order.
+
+## Tool events
+
+Tool calls are an event pack in `core_ir/tools.rs`. It has three kinds,
+`tool_proposed`, `tool_completed` and `tool_failed`, keyed by `tool`, with one
+variant per declared tool:
+
+| Kind | Common fields | Variant fields |
+|---|---|---|
+| `tool_proposed` | `tool`, `status`, `tool_call_id`, `step`, `metadata` | `args` |
+| `tool_completed` | same | `args`, `result` |
+| `tool_failed` | same | `args`, `error` |
+
+`metadata` has `timestamp`, and optionally `agent_id` and `run_id`.
+`.sensys` policies trigger on `tool_proposed` and emit to one `decision`
+output.
+
+## Extensions
+
+Extensions live in `core_ir/ext/`. Each one is a trait implementation,
+registered in `Registry::builtin`:
+
+- `OutputKind`: the type of values rules may emit, how emitted values combine
+  (`combine`), and how a value is checked and rendered. An optional `severity`
+  lets the checker find rules that can never change the result. `decision` is
+  the built-in output: allow < warn < require_human_approval < block, and the
+  most severe value emitted wins.
+- `AggregateFn`: a function over the rows of a group. The built-ins are
+  `count`, `sum`, `min` and `max`.
+- `ScalarFn`: a pure function with a fixed arity, called through `call`.
+
+The validator, evaluator and checker only call these traits. Nothing outside
+an extension's file matches on its name. Methods a backend may use for speed
+(`props`, `linear`) have conservative defaults, so an extension only needs to
+define its semantics.
+
+## Example
+
+```sensys
+POLICY cap {
+  WHEN pay.PROPOSED
+  LET paid = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p WITHIN 24h
+  REQUIRE paid + event.args.amount <= 100
+  ON PASS ALLOW ON FAIL BLOCK
+}
+```
+
+lowers to (types and origins omitted):
+
+```json
+{
+  "id": "cap",
+  "trigger": { "kind": "tool_proposed",
+               "matching": [{ "path": ["tool"], "value": { "type": "string", "value": "pay" } }],
+               "filters": [] },
+  "lets": [{ "name": "paid", "root": 3 }],
+  "nodes": [
+    { "id": 0, "op": { "op": "scan", "kind": "tool_completed", "alias": "p",
+                       "matching": [{ "path": ["tool"], "value": { "type": "string", "value": "pay" } }],
+                       "window": { "window": "within_duration", "nanoseconds": "86400000000000" } } },
+    { "id": 1, "op": { "op": "aggregate", "input": 0, "keys": [],
+                       "aggregates": [{ "slot": 0, "function": "sum",
+                                        "argument": { "kind": "path", "root": { "root": "alias", "name": "p" },
+                                                      "segments": ["args", "amount"] } }] } },
+    { "id": 2, "op": { "op": "project", "input": 1, "expr": { "kind": "aggregate_value", "slot": 0 } } },
+    { "id": 3, "op": { "op": "materialize", "input": 2, "mode": "scalar" } }
+  ],
+  "check": [{ "kind": "binary", "op": "lte",
+              "left": { "kind": "binary", "op": "add",
+                        "left": { "kind": "path", "root": { "root": "let", "name": "paid" }, "segments": [] },
+                        "right": { "kind": "path", "root": { "root": "event" }, "segments": ["args", "amount"] } },
+              "right": { "kind": "literal", "value": { "type": "number", "value": { "numerator": "100", "denominator": "1" } } } }],
+  "case": { "pass": { "type": "string", "value": "allow" }, "fail": { "type": "string", "value": "block" },
+            "missing": { "type": "string", "value": "block" }, "error": { "type": "string", "value": "block" } },
+  "emit": "decision"
+}
+```
+
+The program lists `requires: [output decision v1, aggregate sum v1]`.
+
+## Internal Plans
+
+These are not artifacts and have no stability guarantee. `sensys plan` prints
+them as debug JSON.
+
+- **Logical plan** (`logical_plan/`, built by `core_ir/plan.rs`): core IR as a
+  deterministic DAG of relational operators. The planners support tool-event
+  programs with one `decision` output.
+- **Optimizer** (`optimizer/`): rewrite rules applied in a fixed order until
+  nothing changes (constant folding, dead-work removal, filter pushdown,
+  pruning, specialization, subplan sharing). Rewrites never skip a
+  computation that could fail. A test-only logical-plan evaluator
+  (`optimizer/reference/`) is checked against the core evaluator.
+- **Incremental plan** (`incremental_plan/`, `incremental_algebra/`): how each
+  operator is updated per appended event instead of recomputed.
+- **Physical plan** (`physical_plan/`): concrete access paths (hash lookup,
+  time range, indexed join), state layouts (`latest_rows`, `hash_rows`,
+  `ordered_rows`, `aggregates`, `windowed_aggregates`) and retention.
+  `validate_physical_plan` rebuilds the plan and compares, so a stored plan
+  can always be checked against its program.
+
+The executor for physical plans is currently test-only
+(`physical_plan/test_executor`). The production runtime that admits events
+and decides proposals is not built yet.
