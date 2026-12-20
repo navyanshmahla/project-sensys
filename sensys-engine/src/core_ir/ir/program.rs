@@ -149,6 +149,10 @@ pub(crate) struct Origin {
     pub column: usize,
     /// The source text, on one line.
     pub text: String,
+    /// The same thing as a reader should see it in a decision's reason,
+    /// when the source line is not that (it holds more than the check).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
 }
 
 /// Origins of a rule's parts, index-aligned with the rule.

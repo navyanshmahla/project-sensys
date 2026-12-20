@@ -86,7 +86,8 @@ pub(crate) fn outcome_name(outcome: Outcome) -> &'static str {
 fn reason(rule: &Rule, result: &RuleEvaluation) -> Reason {
     let check = result.failed.and_then(|index| {
         let origins = rule.origins.as_ref()?;
-        Some(origins.checks.get(index)?.text.trim().to_string())
+        let origin = origins.checks.get(index)?;
+        Some(origin.shown.as_ref().unwrap_or(&origin.text).trim().to_string())
     });
     // Only what the failing check reads: other lets did not decide it.
     let mut read = Vec::new();
@@ -197,6 +198,8 @@ pub(crate) fn explain(
                 format!("{shown}: the event is malformed: {}.", why.join("; "))
             } else if reasons.is_empty() {
                 format!("{shown}: no policy applies to this {}.", subject(event.map(|e| e.kind.as_str())))
+            } else if reasons.len() > 1 && reasons.iter().all(|r| r.outcome == "pass") {
+                format!("{shown}: all {} policies that apply passed.", reasons.len())
             } else {
                 let sentences: Vec<String> = reasons.iter().map(sentence).collect();
                 format!("{shown} {}", sentences.join("\nAlso "))

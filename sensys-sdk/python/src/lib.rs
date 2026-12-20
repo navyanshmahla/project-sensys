@@ -42,6 +42,18 @@ fn tool_event_kinds(tools: &str) -> PyResult<String> {
     raise(api::tool_event_kinds(tools))
 }
 
+/// A program's event kinds, from `{tools, messages?, withheld?, context?, judgments?}`.
+#[pyfunction]
+fn event_kinds(spec: &str) -> PyResult<String> {
+    raise(api::event_kinds(spec))
+}
+
+/// The questions a program asks of a model, and where each must be answered.
+#[pyfunction]
+fn judgments(program: &str) -> PyResult<String> {
+    raise(api::judgments(program))
+}
+
 /// Compile-time warnings for a program.
 #[pyfunction]
 fn check(program: &str) -> PyResult<String> {
@@ -134,6 +146,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compile_source, m)?)?;
     m.add_function(wrap_pyfunction!(finish_draft, m)?)?;
     m.add_function(wrap_pyfunction!(tool_event_kinds, m)?)?;
+    m.add_function(wrap_pyfunction!(event_kinds, m)?)?;
+    m.add_function(wrap_pyfunction!(judgments, m)?)?;
     m.add_function(wrap_pyfunction!(check, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate, m)?)?;
     m.add_function(wrap_pyfunction!(registry, m)?)?;

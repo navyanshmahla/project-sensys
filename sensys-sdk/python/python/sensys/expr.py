@@ -14,13 +14,23 @@ from fractions import Fraction
 
 from ._native import SensysError
 from ._origin import call_site
-from .values import Duration, Percent, literal_ir
+from .values import _UNITS, Duration, Percent, duration, literal_ir
 
 _BOOL_HINT = (
     "a SenSys expression has no Python truth value. Use `&`, `|` and `~` "
     "instead of `and`, `or` and `not`, write `a < b` and `b < c` as "
     "`(a < b) & (b < c)`, and `x.in_(xs)` instead of `x in xs`."
 )
+
+
+class Names(dict):
+    """What an expression is lowered against: the names of the policy's
+    queries (by `id`), the kind of event the policy decides, and its
+    program."""
+
+    def __init__(self, kind: str | None = None, program=None):
+        super().__init__()
+        self.kind, self.program = kind, program
 
 
 class Expr:
@@ -35,6 +45,11 @@ class Expr:
     def _queries(self):
         """Queries this expression reads, as (query, origin)."""
         return []
+
+    def _text(self, names: dict) -> str | None:
+        """The expression as a reader should see it in a decision's reason,
+        or `None` when the source line says it better."""
+        return None
 
     # Python truth: always an error.
     def __bool__(self):
@@ -158,6 +173,20 @@ class Literal(Expr):
     def _ir(self, names):
         return {"kind": "literal", "value": literal_ir(self.value)}
 
+    def _text(self, names):
+        value = self.value
+        if value is None:
+            return "null"
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, str):
+            return repr(value)
+        if isinstance(value, (Duration, timedelta)):
+            return _span(duration(value).nanoseconds)
+        if isinstance(value, Percent):
+            return f"{value.value * 100}%"
+        return str(value)
+
 
 class Path(Expr):
     """`event.args.amount`, `env.limit`, a row alias, a let or a variable.
@@ -181,6 +210,17 @@ class Path(Expr):
     def __setattr__(self, name, value):
         raise SensysError("expressions are immutable")
 
+    def has(self, mark) -> "Expr":
+        """`s.event.has(mark)`: whether the decided event's own content
+        (a call's arguments, a result, a message's text) has the mark."""
+        from .marks import EventHas, Mark
+
+        if self._root != {"root": "event"} or self._segments:
+            raise SensysError("has() is asked of s.event, s.context or s.session")
+        if not isinstance(mark, Mark):
+            raise SensysError("has() takes a mark declared with Program.mark()")
+        return EventHas(mark)
+
     def _ir(self, names):
         root = self._root
         if self._query is not None:
@@ -189,6 +229,15 @@ class Path(Expr):
 
     def _queries(self):
         return [(self._query, self._origin)] if self._query is not None else []
+
+    def _text(self, names):
+        if self._query is not None:
+            head = names.get(id(self._query))
+            if head is None:
+                return None
+        else:
+            head = {"event": "event", "environment": "env"}.get(self._root["root"], self._root.get("name"))
+        return ".".join([head, *self._segments])
 
 
 def _query_name(query, names: dict) -> str:
@@ -213,6 +262,16 @@ class Unary(Expr):
     def _ir(self, names):
         return {"kind": "unary", "op": self.op, "expr": self.expr._ir(names)}
 
+    def _text(self, names):
+        inner = self.expr._text(names)
+        if inner is None:
+            return None
+        if isinstance(self.expr, Binary):
+            inner = f"({inner})"
+        form = {"not": "not {}", "exists": "{} exists", "not_exists": "{} does not exist",
+                "negate": "-{}", "positive": "+{}"}.get(self.op)
+        return form.format(inner) if form else None
+
     def _queries(self):
         return self.expr._queries()
 
@@ -225,8 +284,34 @@ class Binary(Expr):
     def _ir(self, names):
         return {"kind": "binary", "op": self.op, "left": self.left._ir(names), "right": self.right._ir(names)}
 
+    def _text(self, names):
+        sign = _SIGNS.get(self.op)
+        sides = [self.left._text(names), self.right._text(names)]
+        if sign is None or None in sides:
+            return None
+        for i, side in enumerate((self.left, self.right)):
+            # Brackets wherever precedence could be misread.
+            if isinstance(side, Binary) and (side.op != self.op or self.op not in ("and", "or", "add", "multiply")):
+                sides[i] = f"({sides[i]})"
+        return f"{sides[0]} {sign} {sides[1]}"
+
     def _queries(self):
         return self.left._queries() + self.right._queries()
+
+
+def _span(nanoseconds: int) -> str:
+    """A duration in the largest unit that divides it: `5m`, `1500ms`."""
+    for unit, size in sorted(_UNITS.items(), key=lambda u: -u[1]):
+        if nanoseconds % size == 0:
+            return f"{nanoseconds // size}{unit}"
+    return f"{nanoseconds}ns"
+
+
+_SIGNS = {
+    "eq": "==", "neq": "!=", "lt": "<", "lte": "<=", "gt": ">", "gte": ">=",
+    "add": "+", "subtract": "-", "multiply": "*", "divide": "/",
+    "and": "and", "or": "or", "in": "in", "not_in": "not in",
+}
 
 
 class Array(Expr):
@@ -236,6 +321,10 @@ class Array(Expr):
 
     def _ir(self, names):
         return {"kind": "array", "items": [i._ir(names) for i in self.items]}
+
+    def _text(self, names):
+        items = [i._text(names) for i in self.items]
+        return None if None in items else "[" + ", ".join(items) + "]"
 
     def _queries(self):
         return [q for i in self.items for q in i._queries()]
@@ -262,6 +351,14 @@ class Call(Expr):
 
     def _ir(self, names):
         return {"kind": "call", "function": self.function, "args": [a._ir(names) for a in self.args]}
+
+    def _text(self, names):
+        args = [a._text(names) for a in self.args]
+        if None in args or self.function.startswith("@"):
+            return None
+        if self.function == "matches":
+            return f"{args[0]} matches {args[1]}"
+        return f"{self.function}({', '.join(args)})"
 
     def _queries(self):
         return [q for a in self.args for q in a._queries()]

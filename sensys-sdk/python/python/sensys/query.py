@@ -59,6 +59,8 @@ class Source:
     alias: str
     query: "Query | None" = None
     window: dict | None = None
+    # Events of any kind (every tool's results, messages), when set.
+    kind: str | None = None
 
     def as_(self, alias: str) -> "Source":
         return replace(self, alias=alias)
@@ -73,13 +75,15 @@ class Source:
 
     def _raw(self, what):
         if self.query is not None:
-            raise SensysError(f"{what}() applies to tool calls, not to a query's rows")
+            raise SensysError(f"{what}() applies to events, not to a query's rows")
 
     def _ir(self, names: dict) -> dict:
         if self.query is not None:
             from .expr import _query_name
 
             source = {"source": "let", "name": _query_name(self.query, names)}
+        elif self.kind is not None:
+            source = {"source": "events", "kind": self.kind}
         else:
             source = {"source": "tool", "tool": self.tool, "status": self.status}
         relation = {"source": source, "alias": self.alias}

@@ -1,6 +1,7 @@
 """Decisions from Python programs match their `.sensys` twins and the
 expected outcomes."""
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -70,6 +71,16 @@ SCENARIOS = {
 }
 
 
+def unworded(decision):
+    """A decision without the wording of its reasons: each front end quotes
+    a failed check as its own source wrote it."""
+    explanation = {
+        name: replace(o, message="", reasons=[{k: v for k, v in r.items() if k != "check"} for r in o.reasons])
+        for name, o in decision.explanation.items()
+    }
+    return replace(decision, explanation=explanation)
+
+
 @pytest.fixture(scope="module")
 def programs():
     return docs_refunds.program().compile(), docs_loaded()
@@ -80,7 +91,7 @@ def test_same_decisions_as_sensys(programs, name):
     python, sensys = programs
     event, history, env, decision, outcomes = SCENARIOS[name]
     got = python.evaluate(event, history, env)
-    assert got == sensys.evaluate(event, history, env)
+    assert unworded(got) == unworded(sensys.evaluate(event, history, env))
     assert got.decision == decision
     by_rule = {r.id: r.outcome for r in got.rules}
     for rule, outcome in outcomes.items():

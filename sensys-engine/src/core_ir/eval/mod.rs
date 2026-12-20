@@ -374,10 +374,6 @@ impl<'a> Executor<'a> {
                 if found.len() == FOUND_LIMIT {
                     break 'rows;
                 }
-                let kind = self.rule.nodes.iter().find_map(|n| match &n.op {
-                    Op::Scan { kind, alias: scanned, .. } if scanned == alias => Some(kind.clone()),
-                    _ => None,
-                });
                 let tool = match row.aliases.get(alias) {
                     Some(Value::Record(fields)) => match fields.get("tool") {
                         Some(Value::String(tool)) => Some(tool.clone()),
@@ -385,7 +381,8 @@ impl<'a> Executor<'a> {
                     },
                     _ => None,
                 };
-                found.push(Found { id: id.clone(), kind: kind.unwrap_or_default(), tool });
+                let kind = row.kinds.get(alias).cloned().unwrap_or_default();
+                found.push(Found { id: id.clone(), kind, tool });
             }
         }
         if !found.is_empty() {
@@ -400,6 +397,8 @@ struct Frame {
     aliases: BTreeMap<String, Value>,
     /// Step and id of event rows, by alias.
     events: BTreeMap<String, (u64, String)>,
+    /// Kind of event rows, by alias.
+    kinds: BTreeMap<String, String>,
     /// Positions of let rows, by alias.
     positions: BTreeMap<String, usize>,
     groups: BTreeMap<u32, Value>,

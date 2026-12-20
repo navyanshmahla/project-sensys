@@ -162,6 +162,7 @@ fn origin(source: &str, span: SourceSpan) -> Origin {
         line: span.line,
         column: span.column,
         text: excerpt(source, span),
+        shown: None,
     }
 }
 

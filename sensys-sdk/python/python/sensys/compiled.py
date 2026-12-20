@@ -104,9 +104,17 @@ def tool_event(
     error=None,
     agent_id: str | None = None,
     run_id: str | None = None,
+    context=None,
+    judgments: dict | None = None,
+    withheld: bool | None = None,
 ) -> dict:
     """One tool call, for `Compiled.evaluate`. `timestamp` is a timezone-aware
-    datetime or integer nanoseconds."""
+    datetime or integer nanoseconds.
+
+    For programs with content policies: `context` lists the ids of the items
+    in the model's context, `judgments` holds a model's answers about this
+    event (`{"pricing": True}` or `{"pricing": (True, 0.93)}`), and
+    `withheld=True` marks a completed call whose result the model never saw."""
     event = {
         "tool": tool,
         "status": status,
@@ -121,9 +129,49 @@ def tool_event(
         raise SensysError("only completed calls have a result")
     if error is not None:
         event["error"] = error
+    if withheld is not None:
+        event["withheld"] = withheld
+    return _labelled(event, agent_id, run_id, context, judgments)
+
+
+def message_event(
+    text: str,
+    *,
+    sender: str,
+    step: int,
+    timestamp,
+    id: str | None = None,
+    to: str | None = None,
+    agent_id: str | None = None,
+    run_id: str | None = None,
+    context=None,
+    judgments: dict | None = None,
+) -> dict:
+    """One message, for a program that called `Program.messages()`. `sender`
+    is who wrote it: "user", "agent", "system" or any name. `context` and
+    `judgments` are as in `tool_event`."""
+    event = {"kind": "message", "id": id or f"message-{step}", "step": step, "timestamp": timestamp,
+             "from": sender, "text": text}
+    if to is not None:
+        event["to"] = to
+    return _labelled(event, agent_id, run_id, context, judgments)
+
+
+def _labelled(event: dict, agent_id, run_id, context, judgments) -> dict:
     for key, value in (("agent_id", agent_id), ("run_id", run_id)):
         if value is not None:
             event[key] = value
+    if context is not None:
+        event["context"] = list(context)
+    if judgments is not None:
+        answers = {}
+        for name, answer in judgments.items():
+            if isinstance(answer, bool):
+                answer = (answer, 1)
+            if isinstance(answer, (tuple, list)):
+                answer = {"answer": answer[0], "score": answer[1]}
+            answers[name] = answer
+        event["judgments"] = answers
     return event
 
 
@@ -144,6 +192,9 @@ class OutputExplanation:
     overridden: list  # ids of the rules that emitted something else
     defaulted: bool  # no rule emitted; the output's default applied
     conflict: bool  # the rules that emitted did not agree
+    # One dict per deciding rule: rule, outcome, check (as written), found.
+    reasons: list = ()
+    message: str = ""  # the reasons as text
 
 
 @dataclass(frozen=True)
@@ -164,6 +215,18 @@ class Decision:
     def decision(self) -> str:
         return self.outputs["decision"]
 
+    @property
+    def reason(self) -> str:
+        """Why, in words: the deciding policy, the check that failed and
+        what it found. Built by the engine, so the same decision always
+        reads the same; fit to hand back to the agent."""
+        return "\n".join(o.message for o in self.explanation.values())
+
+    @property
+    def reasons(self) -> list:
+        """`reason` as data: one dict per deciding policy."""
+        return [r for o in self.explanation.values() for r in o.reasons]
+
 
 def _decision(result: dict) -> Decision:
     return Decision(
@@ -171,7 +234,10 @@ def _decision(result: dict) -> Decision:
         rules=[RuleResult(r["id"], r["outcome"], _decode(r["emitted"]), r["fault"]) for r in result["rules"]],
         malformed=result["malformed"],
         explanation={
-            name: OutputExplanation(_decode(o["value"]), o["deciding"], o["overridden"], o["defaulted"], o["conflict"])
+            name: OutputExplanation(
+                _decode(o["value"]), o["deciding"], o["overridden"], o["defaulted"], o["conflict"],
+                o.get("reasons", []), o.get("message", ""),
+            )
             for name, o in result["explanation"]["outputs"].items()
         },
         notes=result["explanation"]["notes"],
@@ -221,6 +287,14 @@ class Compiled:
         """The same program without source locations, to compare programs
         written in different front ends."""
         return Compiled(native(_native.strip_origins, self._artifact))
+
+    @property
+    def judgments(self) -> list:
+        """The questions the program asks of a model, and the events each
+        must be answered on: `[{name, question, on: [{kind, tool?,
+        content}]}]`. The engine runs no model; whoever does writes each
+        answer on the event as `judgments`."""
+        return json.loads(native(_native.judgments, self._artifact))
 
     def check(self) -> Report:
         """Compile-time warnings: dead, covered, conflicting policies, ..."""

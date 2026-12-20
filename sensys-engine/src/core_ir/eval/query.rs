@@ -89,6 +89,7 @@ impl Executor<'_> {
                     rows.push(Frame {
                         aliases: BTreeMap::from([(alias.clone(), event.value.clone())]),
                         events: BTreeMap::from([(alias.clone(), (event.step, event.id.clone()))]),
+                        kinds: BTreeMap::from([(alias.clone(), event.kind.clone())]),
                         ..Frame::default()
                     });
                 }
@@ -127,6 +128,7 @@ impl Executor<'_> {
                         let mut frame = l.clone();
                         frame.aliases.extend(r.aliases.clone());
                         frame.events.extend(r.events.clone());
+                        frame.kinds.extend(r.kinds.clone());
                         frame.positions.extend(r.positions.clone());
                         frame.groups.extend(r.groups.clone());
                         frame.aggregates.extend(r.aggregates.clone());

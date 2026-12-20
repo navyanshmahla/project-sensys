@@ -26,17 +26,19 @@ from .compiled import (
     TraceReport,
     Warning,
     load,
+    message_event,
     tool_event,
 )
 from .expr import Expr, all, any, array, call, count, env, event, max, min, none, record, sum, text
-from .program import Program, Tool
+from .marks import Mark, context, session
+from .program import Messages, Program, Target, Tool
 from .query import Builder, Query, Source
 from .types import Any, Array, Boolean, Duration, Null, Number, Object, Optional, String, Timestamp, Type
 from .values import ALLOW, BLOCK, REQUIRE_HUMAN_APPROVAL, WARN, duration, percent
 
 __all__ = [
     "ALLOW", "BLOCK", "MISSING", "REQUIRE_HUMAN_APPROVAL", "WARN",
-    "Any", "Array", "Boolean", "Builder", "Compiled", "Decision", "Duration", "Expr", "Null", "Number",
+    "Any", "Array", "Mark", "Messages", "Target", "context", "message_event", "session", "Boolean", "Builder", "Compiled", "Decision", "Duration", "Expr", "Null", "Number",
     "Object", "Optional", "OutputExplanation", "Program", "Query", "Report", "RuleResult", "Runtime", "Session", "SensysError", "Source", "String",
     "Timestamp", "Tool", "TraceReport", "Type", "Warning",
     "all", "any", "array", "call", "count", "duration", "env", "event", "load", "max", "min", "none",
