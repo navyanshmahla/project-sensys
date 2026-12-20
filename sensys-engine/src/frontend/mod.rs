@@ -1,6 +1,7 @@
 pub mod ast;
 mod core;
 mod lower;
+mod lower_core;
 mod parser;
 mod semantic;
 
@@ -74,6 +75,8 @@ pub fn compile_sensys_source(
     source: &str,
     ctx: LoweringContext,
 ) -> Result<CompiledPolicyProgramIr, CompileError> {
+    #[cfg(test)]
+    self::core::tests::cross_check(source, &ctx);
     let ast = parse_sensys(source)?;
     let validated = validate_sensys(ast)?;
     Ok(lower_sensys(validated, ctx)?)

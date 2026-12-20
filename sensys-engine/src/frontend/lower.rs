@@ -352,7 +352,7 @@ fn lower_expr(e: &ExprAst, model: &SemanticModel) -> Result<ExprIr, LowerError> 
     })
 }
 
-fn exact(
+pub(super) fn exact(
     text: &str,
     percent: bool,
     span: crate::span::SourceSpan,
@@ -401,7 +401,7 @@ fn exact(
 }
 /// Exact nanoseconds for `<digits>[.<digits>]<unit>`. A fraction is allowed
 /// only when the result is a whole number of nanoseconds (`1.5s`, not `1.5ns`).
-fn duration_ns(text: &str, span: crate::span::SourceSpan) -> Result<String, LowerError> {
+pub(super) fn duration_ns(text: &str, span: crate::span::SourceSpan) -> Result<String, LowerError> {
     let invalid = || LowerError {
         message: format!("invalid duration `{text}`"),
         span,
@@ -436,7 +436,7 @@ fn duration_ns(text: &str, span: crate::span::SourceSpan) -> Result<String, Lowe
     }
     Ok(nanoseconds.to_string())
 }
-fn lower_fields(
+pub(super) fn lower_fields(
     fields: &[FieldDeclAst],
     model: &SemanticModel,
 ) -> Result<Vec<FieldSchemaIr>, LowerError> {
@@ -498,7 +498,7 @@ fn lower_type(t: &TypeAst, model: &SemanticModel) -> Result<TypeIr, LowerError> 
         },
     })
 }
-fn lower_semantic_type(t: &SemanticType) -> TypeIr {
+pub(super) fn lower_semantic_type(t: &SemanticType) -> TypeIr {
     match t {
         SemanticType::String => TypeIr::String,
         SemanticType::Number => TypeIr::Number,
@@ -526,7 +526,7 @@ fn lower_semantic_type(t: &SemanticType) -> TypeIr {
         },
     }
 }
-fn lower_runtime(r: &RuntimeDeclAst) -> Result<RuntimeDefaultsIr, LowerError> {
+pub(super) fn lower_runtime(r: &RuntimeDeclAst) -> Result<RuntimeDefaultsIr, LowerError> {
     Ok(RuntimeDefaultsIr {
         unmatched_tool: decision(r.unmatched_tool),
         malformed_event: decision(r.malformed_event),
@@ -539,7 +539,7 @@ fn lower_runtime(r: &RuntimeDeclAst) -> Result<RuntimeDefaultsIr, LowerError> {
             .transpose()?,
     })
 }
-fn default_runtime() -> RuntimeDefaultsIr {
+pub(super) fn default_runtime() -> RuntimeDefaultsIr {
     RuntimeDefaultsIr {
         unmatched_tool: DecisionIr::Block,
         malformed_event: DecisionIr::Block,
@@ -548,7 +548,7 @@ fn default_runtime() -> RuntimeDefaultsIr {
         max_lateness: None,
     }
 }
-fn decision(e: EffectAst) -> DecisionIr {
+pub(super) fn decision(e: EffectAst) -> DecisionIr {
     match e {
         EffectAst::Allow => DecisionIr::Allow,
         EffectAst::Warn => DecisionIr::Warn,
@@ -565,7 +565,7 @@ fn select_mode(m: SelectModeAst) -> SelectModeIr {
         SelectModeAst::Distinct => SelectModeIr::Distinct,
     }
 }
-fn binary(o: BinaryOpAst) -> BinaryOpIr {
+pub(super) fn binary(o: BinaryOpAst) -> BinaryOpIr {
     match o {
         BinaryOpAst::Add => BinaryOpIr::Add,
         BinaryOpAst::Subtract => BinaryOpIr::Subtract,
