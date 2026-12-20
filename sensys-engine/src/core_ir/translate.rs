@@ -18,6 +18,7 @@ use super::eval::{CoreEvent, CoreInput};
 use super::ext::output::decision;
 use super::ext::Registry;
 use super::ir::*;
+use super::tools::{tool_event, tool_event_kinds, tool_scan, tool_trigger, ToolStatus};
 use super::validate::used_extensions;
 use crate::logical_plan::ir::{
     LogicalExpr, LogicalOperator, LogicalPolicyPlan, LogicalSortKeyKind, LogicalTemporalScope,
@@ -29,9 +30,6 @@ use crate::policy_ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const DECISION: &str = "decision";
-pub(crate) const PROPOSED: &str = "tool_proposed";
-pub(crate) const COMPLETED: &str = "tool_completed";
-pub(crate) const FAILED: &str = "tool_failed";
 
 pub(crate) fn translate_program(
     program: &CompiledPolicyProgramIr,
@@ -79,96 +77,34 @@ pub(crate) fn translate_program(
 /// Old events become log entries; the decided event is always a proposal.
 pub(crate) fn translate_input(input: &Input) -> CoreInput {
     CoreInput {
-        event: translate_event(&input.event, Some(PROPOSED)),
+        event: translate_event(&input.event, true),
         history: input
             .history
             .iter()
-            .map(|e| translate_event(e, None))
+            .map(|e| translate_event(e, false))
             .collect(),
         environment: input.environment.clone(),
     }
 }
 
-fn translate_event(event: &Event, kind: Option<&str>) -> CoreEvent {
-    let status_kind = match event.status {
-        EventStatus::Proposed => PROPOSED,
-        EventStatus::Completed => COMPLETED,
-        EventStatus::Failed => FAILED,
+fn translate_event(event: &Event, decided: bool) -> CoreEvent {
+    let status = match event.status {
+        EventStatus::Proposed => ToolStatus::Proposed,
+        EventStatus::Completed => ToolStatus::Completed,
+        EventStatus::Failed => ToolStatus::Failed,
     };
-    CoreEvent {
-        kind: kind.unwrap_or(status_kind).into(),
-        step: event.step,
-        time: event.timestamp.clone(),
-        id: event.tool_call_id.clone(),
-        value: event.value(),
+    let mut core = tool_event(
+        &event.tool,
+        status,
+        event.step,
+        &event.timestamp,
+        &event.tool_call_id,
+        &event.payload,
+    );
+    if decided {
+        core.kind = ToolStatus::Proposed.kind().into();
     }
-}
-
-fn field(name: &str, ty: TypeIr, optional: bool) -> FieldSchemaIr {
-    FieldSchemaIr {
-        name: name.into(),
-        ty,
-        optional,
-        default: None,
-    }
-}
-
-fn object(fields: &[FieldSchemaIr]) -> TypeIr {
-    TypeIr::Object {
-        fields: fields.to_vec(),
-    }
-}
-
-fn tool_event_kinds(tools: &[ToolSchemaIr]) -> Vec<EventKindDecl> {
-    let common = vec![
-        field("tool", TypeIr::String, false),
-        field("status", TypeIr::String, false),
-        field("tool_call_id", TypeIr::String, false),
-        field("step", TypeIr::Number, false),
-        field(
-            "metadata",
-            object(&[
-                field("agent_id", TypeIr::String, false),
-                field("run_id", TypeIr::String, false),
-                field("timestamp", TypeIr::Timestamp, false),
-            ]),
-            false,
-        ),
-    ];
-    let kind = |name: &str, extra: &dyn Fn(&ToolSchemaIr) -> Vec<FieldSchemaIr>| EventKindDecl {
-        name: name.into(),
-        fields: common.clone(),
-        key: Some("tool".into()),
-        variants: tools
-            .iter()
-            .map(|t| EventVariant {
-                key: t.name.clone(),
-                fields: extra(t),
-            })
-            .collect(),
-    };
-    vec![
-        kind(PROPOSED, &|t| vec![field("args", object(&t.args), false)]),
-        kind(COMPLETED, &|t| {
-            vec![
-                field("args", object(&t.args), false),
-                field("result", object(&t.result), false),
-            ]
-        }),
-        kind(FAILED, &|t| {
-            vec![
-                field("args", object(&t.args), false),
-                field("error", TypeIr::Any, true),
-            ]
-        }),
-    ]
-}
-
-fn tool_match(tool: &str) -> FieldMatch {
-    FieldMatch {
-        path: vec!["tool".into()],
-        value: LiteralIr::String(tool.into()),
-    }
+    core
 }
 
 fn translate_policy(policy: &LogicalPolicyPlan) -> Result<Rule, String> {
@@ -309,11 +245,10 @@ fn translate_policy(policy: &LogicalPolicyPlan) -> Result<Rule, String> {
     Ok(Rule {
         id: policy.policy_id.clone(),
         description: policy.description.clone(),
-        trigger: Trigger {
-            kind: PROPOSED.into(),
-            matching: vec![tool_match(&policy.trigger.tool)],
-            filters: policy.trigger.filters.iter().map(expr).collect(),
-        },
+        trigger: tool_trigger(
+            &policy.trigger.tool,
+            policy.trigger.filters.iter().map(expr).collect(),
+        ),
         lets: policy
             .bindings
             .iter()
@@ -340,16 +275,11 @@ fn translate_policy(policy: &LogicalPolicyPlan) -> Result<Rule, String> {
 }
 
 fn scan(tool: &str, status: HistoricalStatusIr, alias: &str, window: Option<Window>) -> Op {
-    Op::Scan {
-        kind: match status {
-            HistoricalStatusIr::Completed => COMPLETED,
-            HistoricalStatusIr::Failed => FAILED,
-        }
-        .into(),
-        alias: alias.into(),
-        matching: vec![tool_match(tool)],
-        window,
-    }
+    let status = match status {
+        HistoricalStatusIr::Completed => ToolStatus::Completed,
+        HistoricalStatusIr::Failed => ToolStatus::Failed,
+    };
+    tool_scan(tool, status, alias, window)
 }
 
 fn aggregate_name(function: AggregateIr) -> &'static str {

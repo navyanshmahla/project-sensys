@@ -49,31 +49,13 @@ pub(crate) struct Event {
 
 impl Event {
     pub fn value(&self) -> Value {
-        let mut fields = self.payload.clone();
-        fields.insert("tool".into(), Value::String(self.tool.clone()));
-        fields.insert("step".into(), Value::number(self.step));
-        fields.insert(
-            "tool_call_id".into(),
-            Value::String(self.tool_call_id.clone()),
-        );
-        fields.insert(
-            "status".into(),
-            Value::String(
-                match self.status {
-                    EventStatus::Proposed => "proposed",
-                    EventStatus::Completed => "completed",
-                    EventStatus::Failed => "failed",
-                }
-                .into(),
-            ),
-        );
-        let mut metadata = match fields.remove("metadata") {
-            Some(Value::Record(fields)) => fields,
-            _ => BTreeMap::new(),
+        use crate::core_ir::tools::{event_value, ToolStatus};
+        let status = match self.status {
+            EventStatus::Proposed => ToolStatus::Proposed,
+            EventStatus::Completed => ToolStatus::Completed,
+            EventStatus::Failed => ToolStatus::Failed,
         };
-        metadata.insert("timestamp".into(), Value::Timestamp(self.timestamp.clone()));
-        fields.insert("metadata".into(), Value::Record(metadata));
-        Value::Record(fields)
+        event_value(&self.tool, status, self.step, &self.timestamp, &self.tool_call_id, &self.payload)
     }
 }
 
