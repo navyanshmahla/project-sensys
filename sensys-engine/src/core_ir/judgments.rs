@@ -88,6 +88,9 @@ pub(crate) struct Target {
 pub(crate) struct Demand {
     pub name: String,
     pub question: String,
+    /// The system prompt the program gives the model for this question.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
     /// Where some rule reads the answer. Empty when no rule does.
     pub on: Vec<Target>,
 }
@@ -164,6 +167,7 @@ pub(crate) fn demands(program: &CoreProgram) -> Vec<Demand> {
             Demand {
                 name: d.name.clone(),
                 question: d.question.clone(),
+                system: d.system.clone(),
                 on: targets
                     .iter()
                     .filter(|t| t.tool.is_none() || !whole.contains(t.kind.as_str()))

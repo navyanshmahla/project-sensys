@@ -50,7 +50,7 @@ anything a policy author needs: a secret, untrusted input, pricing, a
 customer's data.
 
 ```python
-p.mark(name, tools=[...], regex="...", ask="...", min_score=0.9)
+p.mark(name, tools=[...], regex="...", ask="...", min_score=0.9, system="...")
 ```
 
 | Source | The mark holds when | Who checks |
@@ -177,6 +177,21 @@ on:
   "on": [{"kind": "message", "content": "text"},
          {"kind": "tool_completed", "content": "result"}]}]
 ```
+
+### The model's system prompt
+
+The program also sets the system prompt the model gets, so the questions and
+their instructions live in one place:
+
+```python
+p.decision_model(system="You check content from a support agent. Answer only about the content shown.")
+rude = p.mark("rude", ask="Is this rude?", system="You review tone only.")   # for this question
+```
+
+`decision_model` covers every question. `system=` on a mark replaces it for
+that mark. Each entry of `compiled.judgments` then carries `system`. The
+engine does not read it; it only carries it to the host. It is part of the
+compiled program, so changing a prompt changes the artifact's hash.
 
 An entry has a `tool` when only that tool's events need the answer. The host
 writes each answer on the event it is about, before the event is decided or

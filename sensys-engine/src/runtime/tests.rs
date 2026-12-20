@@ -479,7 +479,7 @@ fn judged_program() -> String {
         "messages": true, "withheld": true, "context": true,
         "judgments": [
             {"name": "pricing", "question": "Does this contain internal pricing?"},
-            {"name": "unused", "question": "Is this rude?"},
+            {"name": "unused", "question": "Is this rude?", "system": "You review support chats."},
         ],
     });
     let kinds: Json = serde_json::from_str(&api::event_kinds(&spec.to_string()).unwrap()).unwrap();
@@ -538,7 +538,7 @@ fn a_program_lists_where_each_question_must_be_answered() {
                 {"kind": "message", "content": "text"},
                 {"kind": "tool_completed", "tool": "read", "content": "result"},
             ]},
-            {"name": "unused", "question": "Is this rude?", "on": []},
+            {"name": "unused", "question": "Is this rude?", "system": "You review support chats.", "on": []},
         ])
     );
     // A program that asks nothing has no list and no such field in its artifact.

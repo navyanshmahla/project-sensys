@@ -34,6 +34,10 @@ pub(crate) struct CoreProgram {
 pub(crate) struct JudgmentDecl {
     pub name: String,
     pub question: String,
+    /// Instructions for the model that answers (its system prompt). The
+    /// engine only carries them to whoever runs the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
 }

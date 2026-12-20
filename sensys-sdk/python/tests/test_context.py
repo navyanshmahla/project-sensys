@@ -291,3 +291,32 @@ def test_a_failed_check_is_quoted_as_an_expression_not_a_source_line():
     assert compiled.evaluate({**event, "args": {"amount": 1, "user": "xavier"}}, [], {"blocked": []}).reasons[0][
         "check"
     ] == checks["shape"][1]
+
+
+def test_the_program_carries_the_system_prompt_for_the_model():
+    def build(program_wide):
+        p = s.Program("prompted")
+        read = p.tool("read", args={"path": s.String}, result={"text": s.String})
+        pricing = p.mark("pricing", ask="Is this internal pricing?")
+        rude = p.mark("rude", ask="Is this rude?", system="You review tone only.")
+        p.policy("r", on=read.result, require=~(s.event.has(pricing) | s.event.has(rude)),
+                 on_pass=s.ALLOW, on_fail=s.BLOCK)
+        if program_wide:
+            p.decision_model(system="You check support-agent content.")  # after the marks is fine
+        return p
+
+    asked = {j["name"]: j.get("system") for j in build(True).compile().judgments}
+    assert asked == {"pricing": "You check support-agent content.", "rude": "You review tone only."}
+    plain = build(False).compile()
+    assert {j["name"]: j.get("system") for j in plain.judgments} == {"pricing": None, "rude": "You review tone only."}
+    # The prompt is part of the program: changing it changes the artifact.
+    assert build(True).compile().to_cbor() != plain.to_cbor()
+
+    p = s.Program("bad")
+    for call, expected in [
+        (lambda: p.decision_model(system=" "), "non-empty string"),
+        (lambda: p.mark("m", regex="x", system="y"), "system goes with ask="),
+        (lambda: p.mark("m", ask="q?", system=""), "non-empty string"),
+    ]:
+        with pytest.raises(s.SensysError, match=expected):
+            call()

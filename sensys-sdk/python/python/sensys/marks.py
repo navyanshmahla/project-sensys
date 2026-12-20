@@ -12,7 +12,11 @@ for them.
 
 A mark given several sources holds when any of them does.
 
-`ask` is a question for a model. The engine never runs one: whoever hosts
+`ask` is a question for a model. `Program.decision_model(system=...)` sets
+the system prompt that model gets for every question, and `system=` on a
+mark sets it for that one.
+
+The engine never runs a model: whoever hosts
 the model writes each answer on the event it is about
 (`Compiled.judgments` lists where), and a policy that reads an answer that
 is not there comes out MISSING, which blocks unless the policy says
@@ -38,8 +42,8 @@ ID = {"tool_completed": "tool_call_id", "message": "id"}
 class Mark:
     """A named fact about content. Make one with `Program.mark`."""
 
-    def __init__(self, program, name, tools, regex, ask, min_score, origin):
-        self.name, self._program, self._origin = name, program, origin
+    def __init__(self, program, name, tools, regex, ask, min_score, origin, system=None):
+        self.name, self._program, self._origin, self._system = name, program, origin, system
         self._tools, self._regex, self._ask, self._min_score = tools, regex, ask, min_score
 
     def _on(self, row: Path, kind: str) -> Expr | None:

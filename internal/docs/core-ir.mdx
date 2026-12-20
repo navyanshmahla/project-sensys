@@ -45,7 +45,7 @@ CoreProgram
   rules            [Rule]
   runtime          { max_lateness?, malformed: { output: value } }
   requires         [{ kind: output|aggregate|function, name, version }]
-  judgments        [{ name, question }]       (omitted when empty)
+  judgments        [{ name, question, system? }]   (omitted when empty)
 ```
 
 - `FieldSchemaIr` is `{ name, type, optional, default? }`. Types are tagged:

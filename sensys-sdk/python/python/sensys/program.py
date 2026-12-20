@@ -92,6 +92,7 @@ class Program:
         }
         self._rules: list = []  # (id, build): the rule is built again at draft()
         self._marks: list[Mark] = []
+        self._system: str | None = None
         self._messages = False
         self._decides: set[str] = set()
 
@@ -118,11 +119,29 @@ class Program:
         """A policy target: every tool's returned results."""
         return Target("tool_completed")
 
-    def mark(self, name: str, *, tools=(), regex: str | None = None, ask: str | None = None, min_score=None) -> Mark:
+    def decision_model(self, *, system: str) -> None:
+        """The system prompt for the model that answers this program's
+        questions (marks with `ask=`). A mark's own `system=` replaces it
+        for that mark. The engine does not run the model: the prompt
+        travels in the compiled program, and `Compiled.judgments` hands it
+        to whoever does."""
+        if not isinstance(system, str) or not system.strip():
+            raise SensysError("decision_model: `system` is a non-empty string")
+        self._system = system
+
+    def mark(
+        self, name: str, *, tools=(), regex: str | None = None, ask: str | None = None, min_score=None,
+        system: str | None = None,
+    ) -> Mark:
         """A named fact about content (see `sensys.marks`). `tools`: all
         that these tools return. `regex`: the content matches it. `ask`: a
         model said yes to this question, with at least `min_score` (0 to 1)
-        if given."""
+        if given; `system` is that model's system prompt for this question
+        (default: the program's, see `decision_model`)."""
+        if system is not None and ask is None:
+            raise SensysError(f"mark `{name}`: system goes with ask=")
+        if system is not None and (not isinstance(system, str) or not system.strip()):
+            raise SensysError(f"mark `{name}`: system is a non-empty string")
         if any(m.name == name for m in self._marks):
             raise SensysError(f"mark `{name}` declared twice")
         if not name.isidentifier():
@@ -139,7 +158,7 @@ class Program:
             raise SensysError(f"mark `{name}`: regex is a string")
         mark = Mark(
             self, name, tuple(t.name for t in tools), regex, ask,
-            None if min_score is None else score(min_score), call_site(),
+            None if min_score is None else score(min_score), call_site(), system,
         )
         self._marks.append(mark)
         return mark
@@ -321,6 +340,10 @@ class Program:
         judgments = []
         for m in asked:
             judgment = {"name": m.name, "question": m._ask}
+            # Read here, so decision_model() may come after the marks.
+            system = m._system if m._system is not None else self._system
+            if system is not None:
+                judgment["system"] = system
             if m._origin:
                 judgment["origin"] = m._origin
             judgments.append(judgment)

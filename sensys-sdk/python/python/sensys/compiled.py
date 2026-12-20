@@ -291,8 +291,9 @@ class Compiled:
     @property
     def judgments(self) -> list:
         """The questions the program asks of a model, and the events each
-        must be answered on: `[{name, question, on: [{kind, tool?,
-        content}]}]`. The engine runs no model; whoever does writes each
+        must be answered on: `[{name, question, system?, on: [{kind, tool?,
+        content}]}]`. `system` is the system prompt the program sets for
+        the model. The engine runs no model; whoever does writes each
         answer on the event as `judgments`."""
         return json.loads(native(_native.judgments, self._artifact))
 

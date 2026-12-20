@@ -222,6 +222,9 @@ impl<'a> Validator<'a> {
             if judgment.question.trim().is_empty() {
                 self.error(format!("judgment `{}` has no question", judgment.name));
             }
+            if judgment.system.as_ref().is_some_and(|system| system.trim().is_empty()) {
+                self.error(format!("judgment `{}` has an empty system prompt", judgment.name));
+            }
         }
         let mut ids = BTreeSet::new();
         for rule in &p.rules {
