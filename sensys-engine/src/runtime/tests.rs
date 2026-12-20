@@ -49,7 +49,7 @@ pub(crate) fn reference() -> Box<dyn Backend> {
 pub(crate) fn backends(program: &CoreProgram) -> Vec<(&'static str, Box<dyn Backend>)> {
     #[cfg(feature = "dbsp")]
     let dbsp: Vec<(&str, Box<dyn Backend>)> =
-        vec![("dbsp", Box::new(super::dbsp::backend::DbspBackend::new(program).unwrap()))];
+        vec![("dbsp", Box::new(super::dbsp::backend::DbspBackend::new(program, &Registry::builtin()).unwrap()))];
     #[cfg(not(feature = "dbsp"))]
     let dbsp = {
         let _ = program;

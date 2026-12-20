@@ -49,7 +49,7 @@ impl Exact {
         &self.denominator
     }
 
-    fn add(&self, rhs: &Self) -> Self {
+    pub(crate) fn add(&self, rhs: &Self) -> Self {
         Self::new(
             &self.numerator * &rhs.denominator + &rhs.numerator * &self.denominator,
             &self.denominator * &rhs.denominator,
@@ -57,7 +57,7 @@ impl Exact {
         .unwrap()
     }
 
-    fn negate(&self) -> Self {
+    pub(crate) fn negate(&self) -> Self {
         Self {
             numerator: -&self.numerator,
             denominator: self.denominator.clone(),

@@ -7,7 +7,7 @@ use crate::core_ir::ext::AggregateFn;
 use crate::core_ir::ir::TypeIr;
 use crate::logical_plan::ir::AggregateIr;
 use crate::optimizer::reference::value::aggregate;
-use crate::optimizer::reference::{EvalResult, Value};
+use crate::optimizer::reference::{EvalResult, Exact, Value};
 
 pub(crate) struct Count;
 pub(crate) struct Sum;
@@ -40,6 +40,10 @@ impl AggregateFn for Count {
     fn linear(&self) -> bool {
         true
     }
+    /// Only without an argument: an argument can fault.
+    fn given_totals(&self, rows: usize, sum: Option<&Exact>) -> Option<Value> {
+        sum.is_none().then(|| Value::number(rows))
+    }
 }
 
 impl AggregateFn for Sum {
@@ -54,6 +58,9 @@ impl AggregateFn for Sum {
     }
     fn linear(&self) -> bool {
         true
+    }
+    fn given_totals(&self, _: usize, sum: Option<&Exact>) -> Option<Value> {
+        sum.map(|sum| Value::Number(sum.clone()))
     }
 }
 

@@ -190,6 +190,24 @@ LET spent = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p
 Queries that read the same rows share one relation, which keeps what the
 widest of them needs.
 
+**Running totals.** For a query that is only a key and aggregates, the
+backend keeps the answer itself, per key, and a decision reads it instead
+of the rows:
+
+```sensys
+LET spent = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p
+  WHERE p.args.user == event.args.user
+```
+
+- The shape: one `FROM`, one `WHERE` condition (the key), no window, no
+  `GROUP BY`, and only `COUNT()` and `SUM(row.field)`.
+- A total stands in for the rows only when no row could have faulted. That
+  is checked on the data at each decision: every row of the relation has a
+  key value, and every summed field under the key is a number. Otherwise the
+  rows decide, as before.
+- An aggregate opts in through `AggregateFn::given_totals`: its value from
+  the row count and the sum of its argument.
+
 ### Cost
 
 One session, 1,000 users, two policies (a per-user sum over all history and
@@ -197,13 +215,13 @@ a count over the last 20 steps), release build, an Apple M-series laptop:
 
 | History | Reference: decide | DBSP: decide | DBSP: append |
 |---|---|---|---|
-| 1,000 events | 2.4 ms | 14 µs | 18 µs |
-| 10,000 events | 17 ms | 33 µs | 18 µs |
-| 100,000 events | 173 ms | 220 µs | 18 µs |
+| 1,000 events | 2.3 ms | 12 µs | 19 µs |
+| 10,000 events | 17 ms | 12 µs | 19 µs |
+| 100,000 events | 182 ms | 12 µs | 18 µs |
 
-A DBSP decision costs what the matching rows cost (about 1, 8 and 80 rows
-for the user here), not what the history costs. Keeping the sum itself
-up to date, so that a decision reads one number, is the next step.
+The sum is a running total, so a decision costs the same at any history
+size. Without running totals (a query with a second condition, say) a
+decision costs what the rows under the key cost: about 220 µs for 80 rows.
 
 Reproduce with
 `cargo test --release --features dbsp --lib -- --ignored --nocapture scaling`.
@@ -224,8 +242,8 @@ Reproduce with
 - **One worker thread.** A transaction carries one event, and more workers
   only add hand-off cost (about 100 µs per append with four).
 
-Not built yet: checkpoints to disk, and results kept up to date inside the
-circuit (sums, counts, latest row, joins).
+Not built yet: checkpoints to disk; running results for windows, `MIN`/`MAX`,
+`LATEST` and joins (those read their rows).
 
 ## From Python
 

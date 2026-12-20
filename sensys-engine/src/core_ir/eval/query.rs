@@ -138,6 +138,13 @@ impl Executor<'_> {
                 keys,
                 aggregates,
             } => {
+                let known = match self.rows {
+                    Some((rule, source)) if keys.is_empty() => source.aggregate(rule, id),
+                    _ => None,
+                };
+                if let Some(aggregates) = known {
+                    return Ok(Data::Rows(vec![Frame { aggregates, ..Frame::default() }]));
+                }
                 let mut partitions: BTreeMap<Vec<Value>, Vec<Frame>> = BTreeMap::new();
                 if keys.is_empty() {
                     partitions.insert(Vec::new(), Vec::new());

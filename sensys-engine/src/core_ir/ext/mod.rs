@@ -12,7 +12,7 @@
 pub(crate) mod aggregate;
 pub(crate) mod output;
 
-use crate::optimizer::reference::{EvalResult, Value};
+use crate::optimizer::reference::{EvalResult, Exact, Value};
 use crate::core_ir::ir::TypeIr;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -68,6 +68,15 @@ pub(crate) trait AggregateFn: Send + Sync {
     /// Whether it can be maintained by adding and removing rows. Unknown by default.
     fn linear(&self) -> bool {
         false
+    }
+    /// For an aggregate that depends only on how many rows there are and on
+    /// the sum of its argument: its value from those two, when every
+    /// argument is a number. `sum` is `None` for a call without an argument.
+    /// A runtime that keeps running totals answers with this instead of
+    /// `eval`, so it must agree with `eval`. `None` (the default) means the
+    /// rows are needed.
+    fn given_totals(&self, _rows: usize, _sum: Option<&Exact>) -> Option<Value> {
+        None
     }
 }
 

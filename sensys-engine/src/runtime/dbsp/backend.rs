@@ -12,13 +12,14 @@ use super::data::{encode_key, Entry, Stored};
 use crate::core_ir::eval::admit::{malformed, Malformed, Tip};
 use crate::core_ir::eval::{evaluate_closed, evaluate_over, matches_all, Rows};
 use crate::core_ir::ir::NodeId;
-use crate::core_ir::{CoreEvaluation, CoreEvent, CoreInput, CoreProgram};
-use crate::optimizer::reference::Value;
+use crate::core_ir::{CoreEvaluation, CoreEvent, CoreInput, CoreProgram, Registry};
+use crate::optimizer::reference::{Exact, Value};
 use crate::runtime::{Backend, Context};
 use dbsp::typed_batch::IndexedZSetReader;
 use dbsp::utils::Tup2;
 use dbsp::{DBSPHandle, OrdIndexedZSet, OutputHandle, RootCircuit, Runtime, ZSetHandle};
 use num_bigint::BigInt;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 type Indexed = OrdIndexedZSet<Tup2<String, u32>, Entry>;
@@ -32,6 +33,16 @@ struct Partition {
     unkeyed: BTreeSet<u64>,
     /// Kept only for duration retention.
     by_time: BTreeSet<(BigInt, u64)>,
+    /// Per key, the running sum of each of the relation's `sums`.
+    sums: HashMap<Vec<u8>, Vec<Running>>,
+}
+
+/// The sum of one row path over the rows under one key.
+#[derive(Clone)]
+struct Running {
+    total: Exact,
+    /// Rows whose value is not a number; the total says nothing then.
+    others: usize,
 }
 
 struct Held {
@@ -46,6 +57,8 @@ pub(crate) struct DbspBackend {
     output: OutputHandle<Indexed>,
     views: HashMap<(String, u32), Partition>,
     tips: BTreeMap<String, Tip>,
+    /// Aggregates answered from running totals, for tests and reports.
+    answered: Cell<u64>,
 }
 
 fn build(circuit: &mut RootCircuit) -> anyhow::Result<(ZSetHandle<Entry>, OutputHandle<Indexed>)> {
@@ -55,18 +68,19 @@ fn build(circuit: &mut RootCircuit) -> anyhow::Result<(ZSetHandle<Entry>, Output
 }
 
 impl DbspBackend {
-    pub(crate) fn new(program: &CoreProgram) -> Result<Self, String> {
+    pub(crate) fn new(program: &CoreProgram, registry: &Registry) -> Result<Self, String> {
         // One worker: a transaction carries one event, and more workers
         // only add hand-off cost.
         let (circuit, (input, output)) =
             Runtime::init_circuit(1, build).map_err(|e| format!("dbsp: {e}"))?;
         Ok(Self {
-            plan: compile(program),
+            plan: compile(program, registry),
             circuit,
             input,
             output,
             views: HashMap::new(),
             tips: BTreeMap::new(),
+            answered: Cell::new(0),
         })
     }
 
@@ -91,16 +105,21 @@ impl DbspBackend {
                     Some(key) => partition.by_key.entry(key.clone()).or_default().insert(step),
                     None => partition.unkeyed.insert(step),
                 };
+                if let Some(key) = &key {
+                    count(partition, &self.plan.relations[relation as usize], key, &event, true);
+                }
                 partition.rows.insert(step, Held { event, key });
             } else if let Some(partition) = self.views.get_mut(&slot) {
                 if let Some(held) = partition.rows.remove(&step) {
-                    partition.by_time.remove(&(held.event.time, step));
+                    partition.by_time.remove(&(held.event.time.clone(), step));
                     match held.key {
                         Some(key) => {
+                            count(partition, &self.plan.relations[relation as usize], &key, &held.event, false);
                             if let Some(steps) = partition.by_key.get_mut(&key) {
                                 steps.remove(&step);
                                 if steps.is_empty() {
                                     partition.by_key.remove(&key);
+                                    partition.sums.remove(&key);
                                 }
                             }
                         }
@@ -113,6 +132,23 @@ impl DbspBackend {
                     self.views.remove(&slot);
                 }
             }
+        }
+    }
+}
+
+/// Adds a row to, or takes it out of, the running sums under its key.
+fn count(partition: &mut Partition, relation: &Relation, key: &[u8], event: &CoreEvent, added: bool) {
+    if relation.sums.is_empty() {
+        return;
+    }
+    let fresh = Running { total: Exact::integer(0), others: 0 };
+    let sums = partition.sums.entry(key.to_vec()).or_insert_with(|| vec![fresh; relation.sums.len()]);
+    for (running, path) in sums.iter_mut().zip(&relation.sums) {
+        match (event.value.clone().path(path), added) {
+            (Ok(Value::Number(n)), true) => running.total = running.total.add(&n),
+            (Ok(Value::Number(n)), false) => running.total = running.total.add(&n.negate()),
+            (_, true) => running.others += 1,
+            (_, false) => running.others -= 1,
         }
     }
 }
@@ -166,15 +202,12 @@ struct Lookup<'a> {
     session: &'a str,
 }
 
-impl Rows for Lookup<'_> {
-    fn scan(&self, rule: usize, node: NodeId) -> Vec<&CoreEvent> {
-        let Some(scan) = self.backend.plan.rules[rule].iter().find(|scan| scan.node == node) else {
-            return Vec::new();
-        };
-        let slot = (self.session.to_string(), scan.relation as u32);
-        let Some(partition) = self.backend.views.get(&slot) else {
-            return Vec::new();
-        };
+impl<'a> Lookup<'a> {
+    /// A scan's rows in this session, and the key this decision looks up,
+    /// when it has one.
+    fn find(&self, rule: usize, node: NodeId) -> Option<(&'a Partition, Option<Vec<u8>>)> {
+        let scan = self.backend.plan.rules[rule].iter().find(|scan| scan.node == node)?;
+        let partition = self.backend.views.get(&(self.session.to_string(), scan.relation as u32))?;
         let rule = &self.cx.program.rules[rule];
         let closed = |expr| evaluate_closed(rule, &self.cx.registry, self.input, expr).ok();
         let anchored = match &scan.anchor {
@@ -187,15 +220,47 @@ impl Rows for Lookup<'_> {
             .filter(|_| anchored)
             .and_then(closed)
             .filter(|value| *value != Value::Missing);
-        match wanted {
-            Some(value) => {
-                let keyed = partition.by_key.get(&encode_key(&[value]));
+        Some((partition, wanted.map(|value| encode_key(&[value]))))
+    }
+}
+
+impl Rows for Lookup<'_> {
+    fn scan(&self, rule: usize, node: NodeId) -> Vec<&CoreEvent> {
+        let Some((partition, key)) = self.find(rule, node) else {
+            return Vec::new();
+        };
+        match key {
+            Some(key) => {
+                let keyed = partition.by_key.get(&key);
                 let steps: BTreeSet<u64> =
                     keyed.into_iter().flatten().chain(&partition.unkeyed).copied().collect();
                 steps.iter().map(|step| &partition.rows[step].event).collect()
             }
             None => partition.rows.values().map(|row| &row.event).collect(),
         }
+    }
+
+    fn aggregate(&self, rule: usize, node: NodeId) -> Option<BTreeMap<u32, Value>> {
+        let total = self.backend.plan.totals[rule].iter().find(|total| total.node == node)?;
+        let (partition, key) = self.find(rule, total.scan)?;
+        // A row without a key value would have faulted in the filter.
+        if !partition.unkeyed.is_empty() {
+            return None;
+        }
+        let key = key?;
+        let rows = partition.by_key.get(&key)?.len();
+        let sums = partition.sums.get(&key);
+        let mut result = BTreeMap::new();
+        for call in &total.calls {
+            let sum = match call.sum {
+                Some(index) => Some(sums.map(|sums| &sums[index]).filter(|sum| sum.others == 0)?),
+                None => None,
+            };
+            let function = self.cx.registry.aggregate(&call.function)?;
+            result.insert(call.slot, function.given_totals(rows, sum.map(|sum| &sum.total))?);
+        }
+        self.backend.answered.set(self.backend.answered.get() + 1);
+        Some(result)
     }
 }
 
@@ -204,6 +269,11 @@ impl DbspBackend {
     /// Rows held across all sessions and relations.
     pub(crate) fn held(&self) -> usize {
         self.views.values().map(|p| p.rows.len()).sum()
+    }
+
+    /// Aggregates answered from running totals so far.
+    pub(crate) fn answered(&self) -> u64 {
+        self.answered.get()
     }
 }
 

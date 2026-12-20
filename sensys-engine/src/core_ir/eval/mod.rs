@@ -82,6 +82,14 @@ pub(crate) struct LetEvaluation {
 /// row without a fault. Rows the scan does not match are ignored.
 pub(crate) trait Rows {
     fn scan(&self, rule: usize, node: NodeId) -> Vec<&CoreEvent>;
+
+    /// The result of the `Aggregate` operator `node`, by slot, when the
+    /// source already knows it. Only for an aggregate without group keys,
+    /// and only when computing it from the rows would give this without a
+    /// fault. `None` computes it from the rows.
+    fn aggregate(&self, _rule: usize, _node: NodeId) -> Option<BTreeMap<u32, Value>> {
+        None
+    }
 }
 
 pub(crate) fn evaluate(

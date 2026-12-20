@@ -27,8 +27,10 @@
 //! only the event and the environment, turns out to be a number.
 
 use crate::core_ir::ir::{
-    BinaryOpIr, CoreExpr, CoreProgram, FieldMatch, NodeId, Op, PathRoot, Rule, Window,
+    BinaryOpIr, CoreExpr, CoreProgram, FieldMatch, Node, NodeId, Op, PathRoot, Rule, Window,
 };
+use crate::core_ir::Registry;
+use crate::optimizer::reference::Exact;
 use num_bigint::BigInt;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +40,8 @@ pub(crate) struct Relation {
     /// The row path rows are filed under, when there is one.
     pub path: Option<Vec<String>>,
     pub retention: Retention,
+    /// Row paths whose sum is kept per key (`Total`).
+    pub sums: Vec<Vec<String>>,
 }
 
 /// When a row can be dropped for good.
@@ -73,14 +77,40 @@ pub(crate) struct Use {
     pub anchor: Option<CoreExpr>,
 }
 
+/// An `Aggregate` answered from running totals instead of rows:
+/// `Aggregate(Filter(Scan))` with no group keys and no window, whose filter
+/// is exactly the scan's key equality, so its rows are the rows under one
+/// key.
+///
+/// The totals stand in for the rows only when no row could have faulted.
+/// That is checked per decision, on the data: every row of the relation has
+/// a key value, and every summed argument under the key is a number.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Total {
+    pub node: NodeId,
+    /// The scan whose key selects the rows.
+    pub scan: NodeId,
+    pub calls: Vec<TotalCall>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TotalCall {
+    pub slot: u32,
+    pub function: String,
+    /// Which of the relation's `sums` is the argument; `None` without one.
+    pub sum: Option<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Plan {
     pub relations: Vec<Relation>,
     /// The scans of each rule, in program order.
     pub rules: Vec<Vec<Use>>,
+    /// The aggregates of each rule that running totals can answer.
+    pub totals: Vec<Vec<Total>>,
 }
 
-pub(crate) fn compile(program: &CoreProgram) -> Plan {
+pub(crate) fn compile(program: &CoreProgram, registry: &Registry) -> Plan {
     let lateness = program
         .runtime
         .max_lateness
@@ -112,7 +142,8 @@ pub(crate) fn compile(program: &CoreProgram) -> Plan {
             let key = if keyable { key(rule, node.id, alias) } else { None };
             let anchor = anchor.filter(|_| key.is_some());
             let (path, probe) = key.unzip();
-            let relation = Relation { kind: kind.clone(), matching: matching.clone(), path, retention };
+            let relation =
+                Relation { kind: kind.clone(), matching: matching.clone(), path, retention, sums: Vec::new() };
             let same = |r: &Relation| {
                 (&r.kind, &r.matching, &r.path) == (&relation.kind, &relation.matching, &relation.path)
             };
@@ -129,9 +160,56 @@ pub(crate) fn compile(program: &CoreProgram) -> Plan {
             };
             uses.push(Use { node: node.id, relation: index, probe, anchor });
         }
+        let totals = rule.nodes.iter().filter_map(|n| total(rule, n, &uses, &mut plan.relations, registry));
+        plan.totals.push(totals.collect());
         plan.rules.push(uses);
     }
     plan
+}
+
+/// The running totals that answer `node`, when it has the shape of `Total`.
+fn total(
+    rule: &Rule,
+    node: &Node,
+    uses: &[Use],
+    relations: &mut [Relation],
+    registry: &Registry,
+) -> Option<Total> {
+    let Op::Aggregate { input, keys, aggregates } = &node.op else {
+        return None;
+    };
+    let op = |id: NodeId| rule.nodes.iter().find(|n| n.id == id).map(|n| &n.op);
+    let Op::Filter { input: scan, predicate } = op(*input)? else {
+        return None;
+    };
+    let Op::Scan { alias, window: None, .. } = op(*scan)? else {
+        return None;
+    };
+    let scanned = uses.iter().find(|u| u.node == *scan)?;
+    let lone = |id: NodeId| rule.nodes.iter().filter(|n| n.op.inputs().contains(&id)).count() == 1;
+    let keyed = scanned.probe.is_some() && !matches!(predicate, CoreExpr::Binary { op: BinaryOpIr::And, .. });
+    if !keys.is_empty() || !keyed || !lone(*input) {
+        return None;
+    }
+    let sums = &mut relations[scanned.relation].sums;
+    let mut calls = Vec::new();
+    for call in aggregates {
+        let function = registry.aggregate(&call.function)?;
+        let sum = match &call.argument {
+            None => None,
+            Some(CoreExpr::Path { root: PathRoot::Alias(a), segments }) if a == alias => {
+                Some(sums.iter().position(|p| p == segments).unwrap_or_else(|| {
+                    sums.push(segments.clone());
+                    sums.len() - 1
+                }))
+            }
+            Some(_) => return None,
+        };
+        // Whether the function can be answered from totals at all.
+        function.given_totals(0, sum.map(|_| Exact::integer(0)).as_ref())?;
+        calls.push(TotalCall { slot: call.slot, function: call.function.clone(), sum });
+    }
+    Some(Total { node: node.id, scan: *scan, calls })
 }
 
 /// A duration window's width, when it is a valid one.

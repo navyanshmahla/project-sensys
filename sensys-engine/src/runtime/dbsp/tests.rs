@@ -142,7 +142,7 @@ use super::compile::{compile, Retention};
 use serde_json::{json, Value as Json};
 
 const POLICIES: &str = "SENSYS 1
-TOOL pay { ARGS { user: string? amount: number note: string? } RESULT {} }
+TOOL pay { ARGS { user: string? amount: number note: string? tip: number? } RESULT {} }
 TOOL verify { ARGS { user: string } RESULT { ok: boolean } }
 ENV { limit: number = 100 }
 RUNTIME { MAX_LATENESS: 20s }
@@ -171,7 +171,13 @@ POLICY noted { WHEN verify.PROPOSED
     WHERE x.args.user == event.args.user
   LET flagged = SELECT COUNT() FROM pay.COMPLETED AS p
     WHERE p.args.note == \"hold\" AND p.args.user == event.args.user
-  REQUIRE n + flagged < 3 ON PASS ALLOW ON FAIL BLOCK }";
+  REQUIRE n + flagged < 3 ON PASS ALLOW ON FAIL BLOCK }
+POLICY tips { WHEN verify.PROPOSED
+  LET t = SELECT { tips: SUM(p.args.tip) paid: SUM(p.args.amount) calls: COUNT() }
+    FROM pay.COMPLETED AS p WHERE event.args.user == p.args.user
+  LET checks = SELECT COUNT() FROM verify.COMPLETED AS v WHERE v.args.user == event.args.user
+  REQUIRE checks < 4
+  REQUIRE t.tips + t.paid < 60 + t.calls ON PASS ALLOW ON FAIL WARN }";
 
 fn artifact(source: &str) -> String {
     let ctx = crate::frontend::LoweringContext {
@@ -185,7 +191,7 @@ fn artifact(source: &str) -> String {
 #[test]
 fn the_plan_keys_and_bounds_what_it_can() {
     let program = crate::api::load(&artifact(POLICIES)).unwrap();
-    let plan = compile(&program);
+    let plan = compile(&program, &crate::core_ir::Registry::builtin());
     let seen: Vec<(String, Option<String>, String)> = plan
         .relations
         .iter()
@@ -220,10 +226,37 @@ fn the_plan_keys_and_bounds_what_it_can() {
     let (keyed, anchored, all) = ((true, false), (true, true), (false, false));
     assert_eq!(
         probes,
-        [vec![keyed], vec![keyed], vec![all], vec![anchored], vec![keyed], vec![all], vec![all, all, keyed]]
+        [vec![keyed], vec![keyed], vec![all], vec![anchored], vec![keyed], vec![all], vec![all, all, keyed], vec![keyed, keyed]]
     );
     assert_eq!(Retention::Steps(3).widest(Retention::Steps(9)), Retention::Steps(9));
     assert_eq!(Retention::Steps(3).widest(Retention::Nanos(9.into())), Retention::Forever);
+
+    // Running totals: cap's sum, and all of tips. burst has a second
+    // condition and a window, noted a join and a second condition.
+    type Calls = Vec<(String, Option<usize>)>;
+    let totals: Vec<Vec<Calls>> = plan
+        .totals
+        .iter()
+        .map(|rule| {
+            let calls = |t: &super::compile::Total| t.calls.iter().map(|c| (c.function.clone(), c.sum)).collect();
+            rule.iter().map(calls).collect()
+        })
+        .collect();
+    let call = |function: &str, sum: Option<usize>| (function.to_string(), sum);
+    assert_eq!(
+        totals,
+        [
+            vec![vec![call("sum", Some(0))]],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![vec![call("sum", Some(1)), call("sum", Some(0)), call("count", None)], vec![call("count", None)]],
+        ]
+    );
+    assert_eq!(plan.relations[0].sums, [["args", "amount"], ["args", "tip"]]);
 }
 
 /// Windows bound what is kept, and closing a session frees it.
@@ -240,7 +273,7 @@ POLICY time { WHEN pay.PROPOSED
   LET n = SELECT COUNT() FROM pay.FAILED AS p WITHIN 10s
   REQUIRE n < 100 ON PASS ALLOW ON FAIL BLOCK }";
     let program = crate::api::load(&artifact(source)).unwrap();
-    let mut backend = super::backend::DbspBackend::new(&program).unwrap();
+    let mut backend = super::backend::DbspBackend::new(&program, &crate::core_ir::Registry::builtin()).unwrap();
     let cx = Context {
         program,
         registry: crate::core_ir::Registry::builtin(),
@@ -305,8 +338,9 @@ fn moves() -> impl Strategy<Value = Vec<Move>> {
 }
 
 /// Runs `moves` through both backends. Every answer must be the same, down
-/// to each let's value. Returns how many decisions ran rules.
-fn same_answers(program: &str, environment: &str, moves: &[Move]) -> usize {
+/// to each let's value. Returns how many decisions ran rules, and how many
+/// aggregates running totals answered.
+fn same_answers(program: &str, environment: &str, moves: &[Move]) -> (usize, u64) {
     use crate::runtime::{Backend, Context};
     let program = crate::api::load(program).unwrap();
     let environment: Json = serde_json::from_str(environment).unwrap();
@@ -316,7 +350,7 @@ fn same_answers(program: &str, environment: &str, moves: &[Move]) -> usize {
         program,
     };
     let mut reference = crate::runtime::tests::reference();
-    let mut dbsp = super::backend::DbspBackend::new(&cx.program).unwrap();
+    let mut dbsp = super::backend::DbspBackend::new(&cx.program, &cx.registry).unwrap();
     let mut clocks = [(0u64, 100i64), (0u64, 100i64)];
     let mut ran = 0;
     for (index, m) in moves.iter().enumerate() {
@@ -336,6 +370,9 @@ fn same_answers(program: &str, environment: &str, moves: &[Move]) -> usize {
             let mut args = json!({"amount": m.amount});
             if m.amount % 4 != 0 {
                 args["note"] = json!(if m.amount % 8 < 4 { "hold" } else { "ok" });
+            }
+            if m.amount % 7 != 0 {
+                args["tip"] = json!(m.amount as f64 / 4.0);
             }
             if let Some(user) = user {
                 args["user"] = json!(user);
@@ -362,7 +399,7 @@ fn same_answers(program: &str, environment: &str, moves: &[Move]) -> usize {
             }
         }
     }
-    ran
+    (ran, dbsp.answered())
 }
 
 proptest! {
@@ -380,12 +417,15 @@ fn the_differential_test_reaches_decisions() {
     use proptest::test_runner::TestRunner;
     let program = artifact(POLICIES);
     let mut runner = TestRunner::deterministic();
-    let mut ran = 0;
-    for _ in 0..40 {
+    let (mut ran, mut answered) = (0, 0);
+    for _ in 0..120 {
         let moves = moves().new_tree(&mut runner).unwrap().current();
-        ran += same_answers(&program, "{}", &moves);
+        let (rules, totals) = same_answers(&program, "{}", &moves);
+        ran += rules;
+        answered += totals;
     }
     assert!(ran > 100, "only {ran} decisions ran rules");
+    assert!(answered > 100, "running totals answered only {answered} aggregates");
 }
 
 /// Decision and append cost as a session's history grows. Not a test:
@@ -431,4 +471,54 @@ POLICY burst { WHEN pay.PROPOSED
             println!("{backend:>9} {size:>10} {append:>14.2?} {:>14.2?}", started.elapsed() / rounds as u32);
         }
     }
+}
+
+/// Running totals answer only when no row could have faulted.
+#[test]
+fn totals_stand_in_only_for_rows_that_cannot_fault() {
+    use crate::runtime::{Backend, Context};
+    let source = "SENSYS 1
+TOOL pay { ARGS { user: string? tip: number? } RESULT {} }
+POLICY tips { WHEN pay.PROPOSED
+  LET t = SELECT SUM(p.args.tip) FROM pay.COMPLETED AS p WHERE p.args.user == event.args.user
+  REQUIRE t < 10 ON PASS ALLOW ON FAIL BLOCK }";
+    let program = crate::api::load(&artifact(source)).unwrap();
+    let cx = Context {
+        registry: crate::core_ir::Registry::builtin(),
+        environment: Value::record([]),
+        program,
+    };
+    let mut reference = crate::runtime::tests::reference();
+    let mut dbsp = super::backend::DbspBackend::new(&cx.program, &cx.registry).unwrap();
+    let mut step = 0;
+    let mut outcomes = Vec::new();
+    let mut pay = |status: &str, args: Json| {
+        step += 1;
+        let mut event = json!({"tool": "pay", "status": status, "step": step, "timestamp": step,
+            "tool_call_id": format!("c{step}"), "args": args});
+        if status == "completed" {
+            event["result"] = json!({});
+        }
+        let event = crate::core_ir::io::decode_event(&cx.program, &event, status == "proposed").ok().unwrap();
+        if status == "completed" {
+            reference.append(&cx, "s", event.clone()).unwrap();
+            dbsp.append(&cx, "s", event).unwrap();
+        } else {
+            let expected = reference.decide(&cx, "s", &event);
+            assert_eq!(dbsp.decide(&cx, "s", &event), expected);
+            outcomes.push((format!("{:?}", expected.rules[0].outcome), dbsp.answered()));
+        }
+    };
+    pay("completed", json!({"user": "a", "tip": 4}));
+    pay("completed", json!({"user": "a", "tip": 2.5}));
+    pay("completed", json!({"user": "b", "tip": 9}));
+    pay("proposed", json!({"user": "a"})); // 6.5, from the total
+    pay("proposed", json!({"user": "c"})); // no rows: nothing to stand in for
+    pay("completed", json!({"user": "a"})); // a row without a tip
+    pay("proposed", json!({"user": "a"})); // the sum faults, so the rows decide
+    pay("proposed", json!({"user": "b"})); // b is unaffected: from the total
+    pay("completed", json!({"tip": 1})); // a row without a user
+    pay("proposed", json!({"user": "b"})); // the filter faults on it
+    let seen: Vec<(&str, u64)> = outcomes.iter().map(|(outcome, answered)| (outcome.as_str(), *answered)).collect();
+    assert_eq!(seen, [("Pass", 1), ("Pass", 1), ("Missing", 1), ("Pass", 2), ("Missing", 2)]);
 }

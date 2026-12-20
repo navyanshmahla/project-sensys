@@ -80,7 +80,7 @@ impl Runtime {
         let backend: Box<dyn Backend> = match backend {
             "reference" => Box::new(reference::ReferenceBackend::default()),
             #[cfg(feature = "dbsp")]
-            "dbsp" => Box::new(dbsp::backend::DbspBackend::new(&program).map_err(message)?),
+            "dbsp" => Box::new(dbsp::backend::DbspBackend::new(&program, &registry).map_err(message)?),
             #[cfg(not(feature = "dbsp"))]
             "dbsp" => return Err(message("this build has no dbsp backend (cargo feature `dbsp`)")),
             other => return Err(message(format!("unknown backend `{other}`"))),
