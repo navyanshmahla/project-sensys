@@ -1,0 +1,216 @@
+---
+title: "Python SDK"
+description: "Write SenSys policies in Python, compile them to core IR, check them and evaluate decisions."
+---
+
+# Python SDK
+
+The `sensys` Python package is a second front end for SenSys. A policy
+written in Python compiles to the same core IR as the same policy written in
+`.sensys`. Both go through the same Rust planner, type inference and checks,
+so the two give byte-identical artifacts.
+
+The package is a thin layer over the engine. Python records what you write as
+a **draft program** (see [Core IR](/docs/core-ir#draft-programs)), and the
+native module (`sensys._native`, built from `sensys-sdk/python/src/lib.rs`)
+plans, types and validates it.
+
+## Install (from source)
+
+```bash
+cd sensys-sdk/python
+uv venv && uv pip install maturin pytest
+.venv/bin/maturin develop
+.venv/bin/python -m pytest
+```
+
+The module is built for the stable Python ABI (`abi3`), Python 3.10 and later.
+
+## Example
+
+The daily refund cap from [Examples](/docs/sensys-examples), in both front
+ends:
+
+<CodeGroup>
+
+```python Python
+import sensys as s
+
+p = s.Program("refunds", version="1", environment_id="prod")
+refund = p.tool(
+    "send_refund",
+    args={"customer_id": s.String, "amount": s.Number},
+    result={"refund_id": s.String},
+)
+env = p.env(daily_refund_limit=s.Number.default(1000))
+
+refunded_today = (
+    refund.completed.as_("r")
+    .where(lambda r: r.args.customer_id == s.event.args.customer_id)
+    .within("24h")
+    .sum(lambda r: r.args.amount)
+)
+p.policy(
+    "daily_refund_cap",
+    on=refund,
+    lets={"refunded_today": refunded_today},
+    require=refunded_today + s.event.args.amount <= env.daily_refund_limit,
+    on_pass=s.ALLOW,
+    on_fail=s.BLOCK,
+)
+compiled = p.compile()
+```
+
+```sensys .sensys
+SENSYS 1
+
+TOOL send_refund {
+  ARGS { customer_id: string amount: number }
+  RESULT { refund_id: string }
+}
+ENV { daily_refund_limit: number = 1000 }
+
+POLICY daily_refund_cap {
+  WHEN send_refund.PROPOSED
+
+  LET refunded_today = SELECT SUM(r.args.amount)
+    FROM send_refund.COMPLETED AS r
+    WHERE r.args.customer_id == event.args.customer_id
+    WITHIN 24h
+
+  REQUIRE refunded_today + event.args.amount <= env.daily_refund_limit
+  ON PASS ALLOW
+  ON FAIL BLOCK
+}
+```
+
+</CodeGroup>
+
+All eight examples are written in Python in
+`sensys-sdk/python/tests/examples/docs_refunds.py`. The tests check that they
+compile to the same IR and give the same decisions as the `.sensys` source.
+
+## Programs
+
+| Python | `.sensys` |
+|---|---|
+| `s.Program(id, version=, environment_id=)` | the program; ids as `sensys compile --bundle-id/--version/--environment-id` |
+| `p.tool(name, args={...}, result={...})` | `TOOL` |
+| `p.env(name=type, ...)` returns `env` | `ENV` |
+| `p.agents("a", "b")` | `AGENTS` |
+| `p.runtime(unmatched_tool=, malformed_event=, missing_value=, evaluation_error=, max_lateness=)` | `RUNTIME` |
+| `p.policy(id, on=tool, where=, lets={}, require=, on_pass=, on_fail=, on_missing=, on_error=, description=)` | `POLICY` |
+
+`where` and `require` take one expression or a list. Decisions are `s.ALLOW`,
+`s.WARN`, `s.REQUIRE_HUMAN_APPROVAL` and `s.BLOCK`. As in `.sensys`, runtime
+defaults are BLOCK, and `on_missing`/`on_error` default to the runtime's
+`missing_value`/`evaluation_error`.
+
+**Types:** `s.String`, `s.Number`, `s.Boolean`, `s.Timestamp`, `s.Duration`,
+`s.Null`, `s.Any`, `s.Array(t)`, `s.Object(name=t, ...)`, and `t.optional()`
+(also `s.Optional(t)`). `t.default(value)` gives an environment field a
+default.
+
+## Expressions
+
+Expressions are built, not run. `s.event` is the decided event and `env` is
+the environment. Attribute access reads fields (`s.event.args.amount`).
+`path["name"]` reads a field whose name clashes with a method.
+
+| Python | `.sensys` |
+|---|---|
+| `==`, `!=`, `<`, `<=`, `>`, `>=` | same |
+| `+`, `-`, `*`, `/`, unary `-` | same |
+| `a & b`, `a \| b`, `~a` | `a AND b`, `a OR b`, `NOT a` |
+| `x.in_(xs)`, `x.not_in(xs)` | `x IN xs`, `x NOT IN xs` |
+| `q.exists()`, `q.not_exists()` | `q EXISTS`, `q NOT EXISTS` |
+| `s.all(xs, lambda t: ...)`, `s.any(...)`, `s.none(...)` | `ALL(t IN xs, ...)`, ... |
+| `s.record(a=..., b=...)`, `s.array(...)` or a list | `{ a: ... b: ... }`, `[...]` |
+| `s.count()`, `s.sum(x)`, `s.min(x)`, `s.max(x)` | `COUNT()`, `SUM(x)`, ... |
+| `s.duration("15m")` or a `timedelta` | `15m` |
+| `s.percent(10)` | `10%` |
+
+<Warning>
+Python's `and`, `or`, `not`, `in` and chained comparisons (`1 < x < 5`) cannot
+be overloaded. Write `&`, `|`, `~`, `.in_()` and `(1 < x) & (x < 5)`. Using an
+expression as a Python `bool` raises `SensysError` with this hint, so the
+mistake fails at build time instead of building the wrong policy. Since `&`
+binds tighter than comparisons, wrap comparisons in parentheses.
+</Warning>
+
+Numbers are exact. `int`, `Decimal` and `Fraction` are used as they are. A
+`float` is read from its shortest text, so `0.1` is exactly 1/10. NaN and
+infinity are rejected.
+
+## Queries
+
+A query starts from a tool's past calls and ends with a terminal:
+
+```python
+tool.completed.as_("r")          # FROM tool.COMPLETED AS r   (.failed for FAILED)
+  .join(other.completed.as_("v"), on=lambda r, v: ...)
+  .where(lambda r, v: ...)       # WHERE; repeat for several
+  .within("24h")                 # WITHIN 24h; within(steps=8); before(s.event.step)
+  .group_by(lambda r, v: ...)    # one key, or a tuple of keys
+  .having(lambda r, v: ...)
+  .order_by(lambda r, v: ..., desc=True)
+  .latest()                      # or a terminal below
+```
+
+| Terminal | `.sensys` |
+|---|---|
+| `.latest(fn?)`, `.first(fn?)` | `SELECT LATEST`, `SELECT FIRST` |
+| `.all(fn?)`, `.distinct(fn?)` | `SELECT ALL`, `SELECT DISTINCT` |
+| `.count()`, `.sum(fn)`, `.min(fn)`, `.max(fn)` | `SELECT COUNT()`, ... |
+| `.select(fn)` | `SELECT <expression of aggregates>` |
+
+- Each function receives one row per alias, in join order. Without `.as_()`,
+  a source's alias is the tool's name.
+- A row-valued terminal with no function selects the row itself. With joins,
+  pass a function.
+- `query.rows("x")` reads the rows of an earlier array query, like
+  `FROM earlier AS x`.
+- A finished query is used as a value: `approval.result.approval_id`,
+  `approval.exists()`.
+
+Each query a policy reads must be named in its `lets`, in order. Using one
+that isn't named raises `SensysError`.
+
+## Compile, check, evaluate
+
+```python
+compiled = p.compile()            # or s.load("policy.sensys") / s.load(source_text)
+
+compiled.ir                       # the core IR program, as a dict
+compiled.to_json()                # the artifact, canonical JSON
+compiled.to_cbor()                # the artifact, canonical CBOR
+compiled.without_origins()        # without source locations, to compare front ends
+
+report = compiled.check()         # warnings, as `sensys check`
+print(report)                     # rendered, with Python file:line
+for w in report.warnings:
+    w.kind, w.message, w.policies, w.primary, w.sources
+
+decision = compiled.evaluate(
+    s.tool_event("send_refund", step=3, timestamp=now, args={...}),
+    history=[s.tool_event("send_refund", status="completed", step=1, timestamp=t1, args={...}, result={...})],
+    env={"daily_refund_limit": 500},
+)
+decision.decision                 # "block"
+decision.rules                    # [RuleResult(id, outcome, emitted, fault)]
+```
+
+- `s.tool_event` takes a timezone-aware `datetime` or integer nanoseconds as
+  the timestamp. `status` is `proposed` (the default, and the only one that
+  can be decided), `completed` or `failed`.
+- A rule's `outcome` is `not_applicable`, `pass`, `fail`, `missing` or
+  `error`.
+- Values are decoded strictly against the program's schema. A value of the
+  wrong type raises `SensysError` instead of being converted.
+
+## Errors
+
+Build mistakes raise `SensysError`. Errors the engine finds, such as an
+aggregate in a `where` or `LATEST` with `order_by`, carry the file, line and
+query name of the Python code that wrote it. The parsed list is in
+`error.errors`.

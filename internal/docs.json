@@ -21,6 +21,7 @@
               "docs/sensys-warnings",
               "docs/sensys-examples",
               "docs/core-ir",
+              "docs/python-sdk",
               "docs/physical-benchmarks",
               "docs/testing/strategy",
               "docs/testing/mutation-testing",

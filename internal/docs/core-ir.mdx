@@ -8,7 +8,7 @@ description: "The compiled form of a policy program, how to extend it, and the i
 `sensys compile` lowers a checked `.sensys` file to core IR, defined in
 `sensys-engine/src/core_ir/`. Core IR is the canonical artifact: it is what
 gets serialized (debug JSON or canonical CBOR), hashed and versioned. Other
-front ends, such as the planned Python SDK, compile to the same IR. Everything
+front ends, such as the [Python SDK](/docs/python-sdk), compile to the same IR. Everything
 after it is internal and rebuilt from it.
 
 ```text
@@ -158,6 +158,43 @@ variant per declared tool:
 `metadata` has `timestamp`, and optionally `agent_id` and `run_id`.
 `.sensys` policies trigger on `tool_proposed` and emit to one `decision`
 output.
+
+## Draft programs
+
+Front ends do not plan queries themselves. They emit a **draft program**:
+core IR in which each rule has `queries: [{name, query}]` in place of `lets`
+and `nodes`, and no `requires`. `core_ir::draft::finish` then:
+
+1. plans each query into operators, in order (a query may read earlier ones);
+2. infers each let's `result_type` from its operators (`core_ir/infer.rs`);
+3. fills `requires` with the extensions the program uses;
+4. validates the program.
+
+`.sensys` lowering and the Python SDK both go through this step, so the same
+policy gives the same IR from either front end. A query is JSON:
+
+```json
+{
+  "mode": "scalar",
+  "value": { "kind": "call", "function": "@sum", "args": [ ...r.args.amount... ] },
+  "from": { "source": { "source": "tool", "tool": "send_refund", "status": "completed" }, "alias": "r" },
+  "filters": [ ... ],
+  "window": { "window": "within_duration", "nanoseconds": "86400000000000" }
+}
+```
+
+- `mode` is `latest`, `first`, `all`, `distinct` or `scalar`.
+- `from` and each `joins[].relation` read a tool's calls or an earlier
+  query (`{"source": "let", "name": ...}`). A relation may have its own
+  `window`.
+- Optional parts are `joins`, `filters`, `window`, `group_by`, `having` and
+  `order_by`.
+- Aggregates are written as calls to `@count`, `@sum`, `@min` and `@max`.
+  Paths use `{"root": "alias", "name": ...}` for query rows.
+
+Planner errors name the rule and query and carry the query's origin. The
+JSON API (`sensys_engine::api`) exposes `finish_draft` and the rest of the
+engine as JSON in and out; it is what the Python module wraps.
 
 ## Extensions
 

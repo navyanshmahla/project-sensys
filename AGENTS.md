@@ -13,7 +13,7 @@ Repository layout:
 
 ```text
 sensys-engine/  Rust compiler: frontend, core IR, planner, optimizer, physical plans.
-sensys-sdk/     SDKs/adapters for agent frameworks.
+sensys-sdk/     SDKs: the Python package (sensys-sdk/python); framework adapters later.
 sensys-llm/     NL policy to .sensys compiler assistant.
 internal/       Internal Mintlify docs site and design specs (docs.json + docs/).
 ```
