@@ -239,6 +239,8 @@ pub(crate) fn malformed(
                 let_values: BTreeMap::new(),
                 let_presence: BTreeMap::new(),
                 let_evaluations: BTreeMap::new(),
+                failed: None,
+                found: BTreeMap::new(),
             })
             .collect(),
         outputs: program.outputs.iter().map(|o| (o.name.clone(), value(&o.name))).collect(),

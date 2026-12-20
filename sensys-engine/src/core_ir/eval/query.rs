@@ -55,7 +55,11 @@ impl Executor<'_> {
             Op::Limit { input, count } | Op::TopK { input, count, .. } => {
                 Ok(*count > 0 && self.nonempty(name, *input)?)
             }
-            op => Ok(!self.op(id, op)?.rows()?.is_empty()),
+            op => {
+                let rows = self.op(id, op)?.rows()?;
+                self.note_found(&rows);
+                Ok(!rows.is_empty())
+            }
         }
     }
 
@@ -225,9 +229,9 @@ impl Executor<'_> {
                 rows
             }
             Op::Materialize { input, mode } => {
-                let values = self
-                    .node(*input)?
-                    .rows()?
+                let rows = self.node(*input)?.rows()?;
+                self.note_found(&rows);
+                let values = rows
                     .into_iter()
                     .map(|frame| {
                         frame

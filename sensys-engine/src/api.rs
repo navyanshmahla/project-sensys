@@ -178,14 +178,14 @@ pub fn evaluate(program: &str, input: &str) -> ApiResult {
         serde_json::from_str(input).map_err(|e| message(format!("invalid JSON: {e}")))?;
     let result = match decode_input(&program, &input).map_err(message)? {
         Decoded::Malformed(reasons) => {
-            encode_evaluation(&program, None, &malformed(&program, &registry, reasons))
+            encode_evaluation(&program, &registry, None, &malformed(&program, &registry, reasons))
         }
         Decoded::Input(input) => {
             let evaluation = decide(&program, &registry, &input).map_err(|rejected| {
                 let reasons: Vec<String> = rejected.reasons.iter().map(|r| r.to_string()).collect();
                 message(format!("history[{}]: {}", rejected.index, reasons.join("; ")))
             })?;
-            encode_evaluation(&program, Some(&input.event), &evaluation)
+            encode_evaluation(&program, &registry, Some(&input.event), &evaluation)
         }
     };
     Ok(result.to_string())

@@ -4,11 +4,21 @@
 //! (`deciding`), the rules that emitted something else (`overridden`),
 //! whether the default applied because no rule emitted, and whether the
 //! applicable rules disagreed (`conflict`). Nothing here changes a result.
+//!
+//! Each output also gets its `reasons` (one per deciding rule: which check
+//! failed, as its author wrote it, and the history events the lets of that
+//! check found) and a `message` that says the same in a sentence or two.
+//! The message is built from the program and the evaluation alone, so the
+//! same decision always reads the same. It is meant to be handed back to
+//! the agent that was refused.
 
 use super::eval::admit::Malformed;
-use super::eval::{CoreEvaluation, CoreEvent};
-use super::ir::CoreProgram;
-use crate::core_ir::value::Value;
+use super::eval::{CoreEvaluation, CoreEvent, Found, RuleEvaluation};
+use super::ext::Registry;
+use super::ir::{CoreExpr, CoreProgram, PathRoot, Rule};
+use super::messages::MESSAGE;
+use super::tools::{COMPLETED, FAILED, PROPOSED};
+use crate::core_ir::value::{Fault, Outcome, Value};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -30,6 +40,28 @@ pub(crate) struct OutputExplanation {
     pub defaulted: bool,
     /// The rules that emitted did not all emit the same value.
     pub conflict: bool,
+    /// Why, per deciding rule, in rule order.
+    pub reasons: Vec<Reason>,
+    /// Why, as text.
+    pub message: String,
+}
+
+/// Why one rule emitted what it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Reason {
+    pub rule: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    pub outcome: &'static str,
+    /// The check that failed or faulted, as written; `None` when the rule
+    /// passed or its source is not known.
+    pub check: Option<String>,
+    /// What went wrong, for an `error` outcome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The history events found by the lets that check reads.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub found: BTreeMap<String, Vec<Found>>,
 }
 
 /// Something worth knowing that does not change the result.
@@ -41,8 +73,90 @@ pub(crate) enum Note {
     UnknownAgent { agent_id: Option<String> },
 }
 
+pub(crate) fn outcome_name(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::NotApplicable => "not_applicable",
+        Outcome::Pass => "pass",
+        Outcome::Fail => "fail",
+        Outcome::Missing => "missing",
+        Outcome::Error => "error",
+    }
+}
+
+fn reason(rule: &Rule, result: &RuleEvaluation) -> Reason {
+    let check = result.failed.and_then(|index| {
+        let origins = rule.origins.as_ref()?;
+        Some(origins.checks.get(index)?.text.trim().to_string())
+    });
+    // Only what the failing check reads: other lets did not decide it.
+    let mut read = Vec::new();
+    if let Some(expr) = result.failed.and_then(|index| rule.check.get(index)) {
+        expr.walk(&mut |e| {
+            if let CoreExpr::Path { root: PathRoot::Let(name), .. } = e {
+                read.push(name.as_str());
+            }
+        });
+    }
+    Reason {
+        rule: rule.id.clone(),
+        description: rule.description.clone(),
+        outcome: outcome_name(result.outcome),
+        check,
+        error: match &result.fault {
+            Some(Fault::Error(message)) => Some(message.clone()),
+            _ => None,
+        },
+        found: result
+            .found
+            .iter()
+            .filter(|(name, _)| read.contains(&name.as_str()))
+            .map(|(name, found)| (name.clone(), found.clone()))
+            .collect(),
+    }
+}
+
+/// What a decision on an event of `kind` is about.
+fn subject(kind: Option<&str>) -> &'static str {
+    match kind {
+        Some(PROPOSED) => "tool call",
+        Some(COMPLETED) | Some(FAILED) => "tool result",
+        Some(MESSAGE) => "message",
+        _ => "event",
+    }
+}
+
+fn sentence(reason: &Reason) -> String {
+    let mut text = format!("by {}", reason.rule);
+    if !reason.description.is_empty() {
+        text.push_str(&format!(" ({})", reason.description.trim_end_matches('.')));
+    }
+    let error = reason.error.as_ref().map(|e| format!(" ({e})")).unwrap_or_default();
+    text.push_str(&match (reason.outcome, &reason.check) {
+        ("pass", _) => ": it passed".to_string(),
+        ("fail", Some(check)) => format!(": failed `{check}`"),
+        ("fail", None) => ": a check failed".to_string(),
+        ("missing", Some(check)) => format!(": a value needed by `{check}` is missing"),
+        ("missing", None) => ": a value it needs is missing".to_string(),
+        (_, Some(check)) => format!(": `{check}` could not be evaluated{error}"),
+        (_, None) => format!(": it could not be evaluated{error}"),
+    });
+    text.push('.');
+    for (name, found) in &reason.found {
+        let items: Vec<String> = found
+            .iter()
+            .map(|f| match &f.tool {
+                Some(tool) => format!("{tool} {}", f.id),
+                None => format!("{} {}", f.kind, f.id),
+            })
+            .collect();
+        text.push_str(&format!(" `{name}` found: {}.", items.join(", ")));
+    }
+    text
+}
+
 pub(crate) fn explain(
     program: &CoreProgram,
+    registry: &Registry,
     event: Option<&CoreEvent>,
     evaluation: &CoreEvaluation,
 ) -> Explanation {
@@ -66,12 +180,35 @@ pub(crate) fn explain(
                     .map(|(id, _)| id.to_string())
                     .collect()
             };
+            let deciding = ids(true);
+            let reasons: Vec<Reason> = program
+                .rules
+                .iter()
+                .zip(&evaluation.rules)
+                .filter(|(rule, _)| deciding.contains(&rule.id))
+                .map(|(rule, result)| reason(rule, result))
+                .collect();
+            let shown = match registry.output(&output.kind) {
+                Some(kind) => kind.render(&value),
+                None => format!("{value:?}"),
+            };
+            let message = if malformed {
+                let why: Vec<String> = evaluation.malformed.iter().map(|m| m.to_string()).collect();
+                format!("{shown}: the event is malformed: {}.", why.join("; "))
+            } else if reasons.is_empty() {
+                format!("{shown}: no policy applies to this {}.", subject(event.map(|e| e.kind.as_str())))
+            } else {
+                let sentences: Vec<String> = reasons.iter().map(sentence).collect();
+                format!("{shown} {}", sentences.join("\nAlso "))
+            };
             let explanation = OutputExplanation {
-                deciding: ids(true),
+                deciding,
                 overridden: ids(false),
                 defaulted: emitted.is_empty() && !malformed,
                 conflict: emitted.windows(2).any(|pair| pair[0].1 != pair[1].1),
                 value,
+                reasons,
+                message,
             };
             (output.name.clone(), explanation)
         })

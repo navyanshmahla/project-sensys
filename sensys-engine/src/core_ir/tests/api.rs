@@ -119,7 +119,7 @@ pub(crate) fn api_agrees(program: &str, core: &CoreProgram, input: &Input) -> bo
             let got: Json = serde_json::from_str(&got.unwrap()).unwrap();
             assert_eq!(
                 got,
-                encode_evaluation(core, Some(&expected.event), &evaluation),
+                encode_evaluation(core, &Registry::builtin(), Some(&expected.event), &evaluation),
                 "input {text}"
             );
             evaluation.malformed.is_empty()
@@ -275,7 +275,9 @@ POLICY tiny { WHEN pay.PROPOSED REQUIRE event.args.amount <= 5 ON PASS ALLOW ON 
     assert_eq!(
         ok["explanation"]["outputs"]["decision"],
         json!({"value": "block", "deciding": ["tiny"], "overridden": ["small"],
-               "defaulted": false, "conflict": true})
+               "defaulted": false, "conflict": true,
+               "reasons": [{"rule": "tiny", "outcome": "fail", "check": "event.args.amount <= 5"}],
+               "message": "BLOCK by tiny: failed `event.args.amount <= 5`."})
     );
     assert_eq!(ok["explanation"]["notes"], json!([]));
 
@@ -283,7 +285,8 @@ POLICY tiny { WHEN pay.PROPOSED REQUIRE event.args.amount <= 5 ON PASS ALLOW ON 
     let unmatched = run(event("ping", "proposed", 3, 95, "c"), history()).unwrap();
     assert_eq!(
         unmatched["explanation"]["outputs"]["decision"],
-        json!({"value": "block", "deciding": [], "overridden": [], "defaulted": true, "conflict": false})
+        json!({"value": "block", "deciding": [], "overridden": [], "defaulted": true, "conflict": false,
+               "reasons": [], "message": "BLOCK: no policy applies to this tool call."})
     );
 
     // An unlisted or absent agent is only noted.

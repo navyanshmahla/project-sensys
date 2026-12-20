@@ -54,7 +54,26 @@ pub(crate) struct RuleEvaluation {
     /// Lets only ever asked `EXISTS`; their values were never computed.
     pub let_presence: BTreeMap<String, EvalResult<bool>>,
     pub let_evaluations: BTreeMap<String, usize>,
+    /// The check that failed or faulted, by position. `None` when the rule
+    /// passed, did not apply, or faulted in its trigger.
+    pub failed: Option<usize>,
+    /// For each let that was evaluated and found event rows: the first few,
+    /// in the order the let has them. Says what a failing rule found;
+    /// never affects a result.
+    pub found: BTreeMap<String, Vec<Found>>,
 }
+
+/// A history event a let found.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Found {
+    pub id: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+}
+
+/// How many found events are kept per let.
+const FOUND_LIMIT: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CoreEvaluation {
@@ -141,6 +160,8 @@ fn evaluate_rows(
             let_values: executor.lets,
             let_presence: executor.presence,
             let_evaluations: executor.counts,
+            failed: executor.failed,
+            found: executor.found,
         });
     }
     let mut outputs = BTreeMap::new();
@@ -233,6 +254,10 @@ struct Executor<'a> {
     counts: BTreeMap<String, usize>,
     active_lets: BTreeSet<String>,
     active_nodes: BTreeSet<NodeId>,
+    /// The lets being evaluated, innermost last.
+    let_stack: Vec<String>,
+    failed: Option<usize>,
+    found: BTreeMap<String, Vec<Found>>,
 }
 
 impl<'a> Executor<'a> {
@@ -248,6 +273,9 @@ impl<'a> Executor<'a> {
             counts: BTreeMap::new(),
             active_lets: BTreeSet::new(),
             active_nodes: BTreeSet::new(),
+            let_stack: Vec::new(),
+            failed: None,
+            found: BTreeMap::new(),
         }
     }
 
@@ -267,10 +295,12 @@ impl<'a> Executor<'a> {
             return Err(error("cyclic binding"));
         }
         *self.counts.entry(name.into()).or_default() += 1;
+        self.let_stack.push(name.into());
         let result = self
             .declared(name)
             .and_then(|l| self.node(l.root))
             .and_then(Data::value);
+        self.let_stack.pop();
         self.active_lets.remove(name);
         self.lets.insert(name.into(), result.clone());
         result
@@ -301,10 +331,12 @@ impl<'a> Executor<'a> {
             return Err(error("cyclic binding"));
         }
         *self.counts.entry(name.into()).or_default() += 1;
+        self.let_stack.push(name.into());
         let result = match root {
             Some(root) => self.nonempty(name, root),
             None => Err(error("unknown let")),
         };
+        self.let_stack.pop();
         self.active_lets.remove(name);
         self.presence.insert(name.into(), result.clone());
         result
@@ -323,12 +355,42 @@ impl<'a> Executor<'a> {
                 return Ok(Outcome::NotApplicable);
             }
         }
-        for check in &self.rule.check {
+        for (index, check) in self.rule.check.iter().enumerate() {
+            self.failed = Some(index);
             if !self.eval(check, &empty)?.boolean()? {
                 return Ok(Outcome::Fail);
             }
         }
+        self.failed = None;
         Ok(Outcome::Pass)
+    }
+
+    /// Remembers the events in `rows` as what the let being evaluated found.
+    fn note_found(&mut self, rows: &[Frame]) {
+        let Some(name) = self.let_stack.last() else { return };
+        let mut found = Vec::new();
+        'rows: for row in rows {
+            for (alias, (_, id)) in &row.events {
+                if found.len() == FOUND_LIMIT {
+                    break 'rows;
+                }
+                let kind = self.rule.nodes.iter().find_map(|n| match &n.op {
+                    Op::Scan { kind, alias: scanned, .. } if scanned == alias => Some(kind.clone()),
+                    _ => None,
+                });
+                let tool = match row.aliases.get(alias) {
+                    Some(Value::Record(fields)) => match fields.get("tool") {
+                        Some(Value::String(tool)) => Some(tool.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                found.push(Found { id: id.clone(), kind: kind.unwrap_or_default(), tool });
+            }
+        }
+        if !found.is_empty() {
+            self.found.insert(name.clone(), found);
+        }
     }
 }
 

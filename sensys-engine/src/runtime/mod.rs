@@ -156,11 +156,11 @@ impl Runtime {
         Ok(match decode_event(&cx.program, event, true) {
             Err(EventError::Envelope(text)) => return Err(message(text)),
             Err(EventError::Malformed(reasons)) => {
-                encode_evaluation(&cx.program, None, &malformed(&cx.program, &cx.registry, reasons))
+                encode_evaluation(&cx.program, &cx.registry, None, &malformed(&cx.program, &cx.registry, reasons))
             }
             Ok(event) => {
                 let evaluation = self.backend.decide(cx, session, &event);
-                encode_evaluation(&cx.program, Some(&event), &evaluation)
+                encode_evaluation(&cx.program, &cx.registry, Some(&event), &evaluation)
             }
         })
     }

@@ -624,3 +624,74 @@ fn the_context_list_says_which_items_the_model_sees() {
         assert_eq!(outcomes(&runtime.decide("s", &e.to_string()).unwrap()), ("block".into(), one("missing")));
     }
 }
+
+fn message_of(decision: &str) -> String {
+    let d: Json = serde_json::from_str(decision).unwrap();
+    d["explanation"]["outputs"]["decision"]["message"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_decision_says_why_in_words() {
+    for backend in backend_names() {
+        // From `.sensys`, where each check's source text is known.
+        let mut runtime = Runtime::open_backend(&program(SOURCE), r#"{"limit": 100}"#, backend).unwrap();
+        runtime.append("s", &pay("s", "completed", 1, "u1", 70).to_string()).unwrap();
+        let why = |runtime: &mut Runtime, event: Json| message_of(&runtime.decide("s", &event.to_string()).unwrap());
+        assert_eq!(
+            why(&mut runtime, pay("s", "proposed", 2, "u1", 40)),
+            "BLOCK by cap: failed `spent + event.args.amount <= env.limit`."
+        );
+        assert_eq!(why(&mut runtime, pay("s", "proposed", 2, "u1", 10)), "ALLOW by cap: it passed.");
+        // Two rules, the more severe decides; the other is not the reason.
+        assert_eq!(
+            why(&mut runtime, pay("s", "proposed", 2, "u2", 90)),
+            "REQUIRE_HUMAN_APPROVAL by big: failed `event.args.amount <= 80`."
+        );
+        let ping = json!({"tool": "ping", "step": 2, "timestamp": 2, "tool_call_id": "p", "args": {}});
+        assert_eq!(why(&mut runtime, ping), "BLOCK: no policy applies to this tool call.");
+        assert_eq!(
+            why(&mut runtime, pay("s", "proposed", 1, "u1", 10)),
+            "BLOCK: the event is malformed: step 1 does not come after step 1; event id `s-1` was already used."
+        );
+
+        // What a let found is named: the first three, oldest first.
+        let mut runtime = Runtime::open_backend(&judged_program(), "{}", backend).unwrap();
+        for step in 1..=5u64 {
+            let read = json!({"tool": "read", "status": "completed", "step": step, "timestamp": step,
+                "tool_call_id": format!("c{step}"), "args": {"path": "f"}, "result": {"text": "t"},
+                "judgments": {"pricing": {"answer": step != 3, "score": 1}}});
+            runtime.append("s", &read.to_string()).unwrap();
+        }
+        let send = |context: Json| json!({"tool": "send", "step": 9, "timestamp": 9, "tool_call_id": "c9",
+            "args": {"body": "hi"}, "context": context});
+        let decision = runtime.decide("s", &send(json!(["c1", "c2", "c3", "c4", "c5"])).to_string()).unwrap();
+        assert_eq!(
+            message_of(&decision),
+            "BLOCK by no_send_with_pricing: a check failed. `seen` found: read c1, read c2, read c4."
+        );
+        let d: Json = serde_json::from_str(&decision).unwrap();
+        assert_eq!(
+            d["explanation"]["outputs"]["decision"]["reasons"],
+            json!([{"rule": "no_send_with_pricing", "outcome": "fail", "check": null, "found": {"seen": [
+                {"id": "c1", "kind": "tool_completed", "tool": "read"},
+                {"id": "c2", "kind": "tool_completed", "tool": "read"},
+                {"id": "c4", "kind": "tool_completed", "tool": "read"},
+            ]}}])
+        );
+        assert_eq!(
+            message_of(&runtime.decide("s", &send(json!(["c3"])).to_string()).unwrap()),
+            "ALLOW by no_send_with_pricing: it passed."
+        );
+        let mut no_context = send(json!([]));
+        no_context.as_object_mut().unwrap().remove("context");
+        assert_eq!(
+            message_of(&runtime.decide("s", &no_context.to_string()).unwrap()),
+            "BLOCK by no_send_with_pricing: a value it needs is missing."
+        );
+        let said = json!({"kind": "message", "id": "m9", "step": 9, "timestamp": 9, "from": "user", "text": "hi"});
+        assert_eq!(
+            message_of(&runtime.decide("s", &said.to_string()).unwrap()),
+            "ALLOW: no policy applies to this message."
+        );
+    }
+}

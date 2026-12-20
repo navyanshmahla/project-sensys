@@ -25,12 +25,13 @@
 
 use super::eval::admit::Malformed;
 use super::eval::{CoreEvaluation, CoreEvent, CoreInput};
-use super::explain::{explain, Explanation};
+use super::explain::{explain, outcome_name, Explanation};
+use super::ext::Registry;
 use super::ir::*;
 use super::messages::{self, message_event, MESSAGE};
 use super::tools::{self, tool_event, ToolStatus};
 use crate::core_ir::value::{literal, Exact};
-use crate::core_ir::value::{Fault, Outcome, Value};
+use crate::core_ir::value::{Fault, Value};
 use num_bigint::BigInt;
 use serde_json::{json, Map, Value as Json};
 use std::collections::BTreeMap;
@@ -419,24 +420,19 @@ pub(crate) fn encode(value: &Value) -> Json {
 
 /// `{outputs, rules: [{id, outcome, emitted, fault}], malformed,
 /// explanation: {outputs: {name: {value, deciding, overridden, defaulted,
-/// conflict}}, notes}}`. `event` is the decided event, when it decoded.
+/// conflict, reasons, message}}, notes}}`. `event` is the decided event, when it decoded.
 pub(crate) fn encode_evaluation(
     program: &CoreProgram,
+    registry: &Registry,
     event: Option<&CoreEvent>,
     result: &CoreEvaluation,
 ) -> Json {
-    let Explanation { outputs, malformed, notes } = explain(program, event, result);
+    let Explanation { outputs, malformed, notes } = explain(program, registry, event, result);
     json!({
         "outputs": result.outputs.iter().map(|(k, v)| (k.clone(), encode(v))).collect::<Map<_, _>>(),
         "rules": result.rules.iter().map(|r| json!({
             "id": r.rule_id,
-            "outcome": match r.outcome {
-                Outcome::NotApplicable => "not_applicable",
-                Outcome::Pass => "pass",
-                Outcome::Fail => "fail",
-                Outcome::Missing => "missing",
-                Outcome::Error => "error",
-            },
+            "outcome": outcome_name(r.outcome),
             "emitted": r.emitted.as_ref().map(encode),
             "fault": match &r.fault {
                 None => Json::Null,
@@ -456,6 +452,8 @@ pub(crate) fn encode_evaluation(
                 "overridden": o.overridden,
                 "defaulted": o.defaulted,
                 "conflict": o.conflict,
+                "reasons": o.reasons,
+                "message": o.message,
             }))).collect::<Map<_, _>>(),
             "notes": notes,
         },
