@@ -1,11 +1,10 @@
 //! Internal compiler middle-end.
 //!
 //! The logical plan is intentionally not part of SenSys's stable serialized
-//! artifact. It normalizes PolicyIR into a deterministic relational/dataflow
+//! artifact. `core_ir::plan` builds it from core IR: a deterministic dataflow
 //! DAG for the optimizer and physical planner.
 
 pub(crate) mod ir;
-pub(crate) mod planner;
 
 #[cfg(test)]
 mod tests;

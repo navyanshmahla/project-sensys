@@ -1,5 +1,5 @@
 //! Test execution of compiler-generated registry bodies. Never calls the
-//! logical/PolicyIR interpreters; only exact scalar primitives are shared.
+//! logical or core IR evaluators; only exact scalar primitives are shared.
 use super::ir::*;
 use crate::incremental_algebra::ir::{Demand, Operator};
 use crate::incremental_algebra::test_support::*;

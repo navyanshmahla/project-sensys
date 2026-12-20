@@ -1,5 +1,12 @@
 //! Compiler error messages: suggestions, hints, recovery and rendering.
-use sensys_engine::{compile_sensys_diagnostics, render_diagnostics, Diagnostic, LoweringContext};
+use sensys_engine::{render_diagnostics, Compiled, Diagnostic, LoweringContext};
+
+fn compile(
+    source: &str,
+    ctx: LoweringContext,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    Compiled::from_source_diagnostics(source, ctx)
+}
 
 const DECLS: &str = "SENSYS 1
 TOOL send_refund { ARGS { case_id: string amount: number note: string? } RESULT { refund_id: string } }
@@ -16,7 +23,7 @@ fn ctx() -> LoweringContext {
 }
 
 fn errors(body: &str) -> Vec<Diagnostic> {
-    match compile_sensys_diagnostics(&format!("{DECLS}{body}\n"), ctx()) {
+    match compile(&format!("{DECLS}{body}\n"), ctx()) {
         Ok(_) => panic!("expected errors for:\n{body}"),
         Err(d) => d,
     }
@@ -42,8 +49,16 @@ fn expect(body: &str, message: &str, help: &str) {
 
 #[test]
 fn misspelled_names_get_suggestions() {
-    expect(&policy("REQUIRE event.args.ammount > 5"), "unknown field `ammount` in `event.args`", "did you mean `amount`?");
-    expect(&policy("REQUIRE event.args.amount < env.limt"), "unknown field `limt` in `env`", "did you mean `limit`?");
+    expect(
+        &policy("REQUIRE event.args.ammount > 5"),
+        "unknown field `ammount` in `event.args`",
+        "did you mean `amount`?",
+    );
+    expect(
+        &policy("REQUIRE event.args.amount < env.limt"),
+        "unknown field `limt` in `env`",
+        "did you mean `limit`?",
+    );
     expect(
         "POLICY p { WHEN send_refnd.PROPOSED REQUIRE event.args.amount > 5 ON PASS ALLOW ON FAIL BLOCK }",
         "unknown trigger tool `send_refnd`",
@@ -78,7 +93,11 @@ fn misspelled_keywords_get_suggestions() {
         "expected ALLOW, WARN, REQUIRE_HUMAN_APPROVAL, or BLOCK",
         "did you mean `ALLOW`?",
     );
-    expect("TOOL x { ARGS { a: strng } }", "unknown type `strng`", "did you mean `string`?");
+    expect(
+        "TOOL x { ARGS { a: strng } }",
+        "unknown type `strng`",
+        "did you mean `string`?",
+    );
     expect(
         "POLICY p { WHEN send_refund.PROPOSD REQUIRE event.args.amount > 5 ON PASS ALLOW ON FAIL BLOCK }",
         "expected `PROPOSED`, found `PROPOSD`",
@@ -99,7 +118,11 @@ fn misspelled_keywords_get_suggestions() {
         "expected LET, REQUIRE, ON, or `}`, found `REQUIR`",
         "did you mean `REQUIRE`?",
     );
-    expect("policy p { }", "expected TOOL, ENV, AGENTS, RUNTIME, or POLICY, found `policy`", "did you mean `POLICY`?");
+    expect(
+        "policy p { }",
+        "expected TOOL, ENV, AGENTS, RUNTIME, or POLICY, found `policy`",
+        "did you mean `POLICY`?",
+    );
 }
 
 #[test]
@@ -146,7 +169,7 @@ fn unclosed_policy_points_at_its_opening_brace() {
         "{DECLS}POLICY p {{ WHEN send_refund.PROPOSED REQUIRE event.args.amount > 5 ON PASS ALLOW ON FAIL BLOCK\n\
          POLICY q {{ WHEN lookup.PROPOSED REQUIRE event.args.q == \"x\" ON PASS ALLOW ON FAIL BLOCK }}\n"
     );
-    let d = compile_sensys_diagnostics(&source, ctx()).unwrap_err();
+    let d = compile(&source, ctx()).unwrap_err();
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(d[0].message, "unclosed `{` of POLICY `p`, found `POLICY`");
     assert_eq!(d[0].span.line, 6);
@@ -164,7 +187,13 @@ fn reports_an_error_per_broken_declaration() {
         policy("REQUIRE event.args.amount > 5").replace("POLICY p", "POLICY q")
     ));
     let messages: Vec<&str> = d.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(messages, ["unknown field `ammount` in `event.args`", "unknown field `qq` in `event.args`"]);
+    assert_eq!(
+        messages,
+        [
+            "unknown field `ammount` in `event.args`",
+            "unknown field `qq` in `event.args`"
+        ]
+    );
     // Parse errors: recovery at the next declaration, no cascade.
     let d = errors(
         "POLICY p { WHEN send_refund.PROPOSED REQUIRE event.args.amount > 5 ON PASS ALOW ON FAIL BLOCK }
@@ -177,14 +206,16 @@ POLICY q { WHEN lookup.PROPOSED REQUIRE event.args.q == \"x\" ON PASS ALLOW ON F
     let d = errors("TOOL lookup { ARGS { q: string } }\nTOOL send_refund { }");
     assert_eq!(d.len(), 2, "{d:#?}");
     // At most 20.
-    let many: String = (0..30).map(|i| format!("TOOL t{i} {{ ARGS {{ a: strng }} }}\n")).collect();
+    let many: String = (0..30)
+        .map(|i| format!("TOOL t{i} {{ ARGS {{ a: strng }} }}\n"))
+        .collect();
     assert_eq!(errors(&many).len(), 20);
 }
 
 #[test]
 fn renders_like_rustc() {
     let source = format!("{DECLS}{}\n", policy("REQUIRE event.args.ammount > 5"));
-    let d = compile_sensys_diagnostics(&source, ctx()).unwrap_err();
+    let d = compile(&source, ctx()).unwrap_err();
     assert_eq!(
         render_diagnostics(&d, &source, "refunds.sensys"),
         "error: unknown field `ammount` in `event.args`
@@ -202,5 +233,5 @@ error: could not compile `refunds.sensys` (1 error)
 #[test]
 fn valid_programs_still_compile() {
     let source = format!("{DECLS}{}\n", policy("REQUIRE event.args.amount > 5"));
-    assert!(compile_sensys_diagnostics(&source, ctx()).is_ok());
+    assert!(compile(&source, ctx()).is_ok());
 }

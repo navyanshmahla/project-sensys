@@ -10,7 +10,7 @@ pub(crate) const PHYSICAL_PLAN_VERSION: u32 = 2;
 pub(crate) struct PhysicalProgramPlan {
     pub version: u32,
     /// Immutable semantic contract: catalog, applicability, bindings, expressions,
-    /// effects and source-node provenance. Not a new canonical PolicyIR artifact.
+    /// effects and source-node provenance. Not a canonical artifact: core IR is.
     pub source: LogicalProgramPlan,
     pub incremental: crate::incremental_plan::ir::IncrementalDataflowPlan,
     pub contract: ExecutionContract,

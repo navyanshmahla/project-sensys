@@ -11,7 +11,6 @@ use super::tools::{declared_tools, matched_tool, COMPLETED, FAILED, PROPOSED};
 use crate::logical_plan::ir::*;
 use crate::core_ir::ir::{DecisionIr, LiteralIr};
 use crate::logical_plan::ir::{AggregateIr, EnvironmentSchemaIr, HistoricalStatusIr, PathRootIr, RuntimeDefaultsIr, StableKeyIr};
-use crate::policy_ir::{POLICY_IR_VERSION};
 use std::collections::BTreeMap;
 
 const DECISION: &str = "decision";
@@ -38,7 +37,7 @@ pub(crate) fn to_logical(program: &CoreProgram) -> Result<LogicalProgramPlan, St
     };
     Ok(LogicalProgramPlan {
         plan_version: LOGICAL_PLAN_VERSION,
-        source_ir_version: POLICY_IR_VERSION,
+        source_ir_version: CORE_IR_VERSION,
         catalog: LogicalCatalog {
             tools,
             environment: (!program.environment.is_empty()).then(|| EnvironmentSchemaIr {

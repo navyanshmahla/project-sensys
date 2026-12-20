@@ -5,20 +5,18 @@
 //! row-determining stages (sources, scope, joins, WHERE, grouping, HAVING) and
 //! never the ordering keys or the SELECT projection.
 //!
-//! The two interpreters walk their respective representations independently;
-//! neither calls the planner, optimizer, runtime, or the other interpreter.
+//! It walks the logical plan directly, never calling the optimizer or a
+//! runtime, and is checked against the core IR evaluator (`core_ir/eval`),
+//! which defines semantics.
 //! Inputs are already decoded/validated: schema defaults, RFC3339 parsing and
 //! trace admission are outside this oracle. Timestamps are exact nanoseconds.
 //! Every decision starts fresh policy-local lazy binding caches. The cache
 //! snapshots include only demanded bindings, including failed evaluations.
 
 #[cfg(test)]
-mod ir;
-#[cfg(test)]
 mod plan;
 pub(crate) mod value;
 
-#[cfg(test)]
 #[cfg(test)]
 pub(crate) use plan::{evaluate_plan, evaluate_plan_binding, evaluate_plan_with_metrics};
 pub(crate) use value::{Exact, Value};

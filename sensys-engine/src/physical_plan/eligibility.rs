@@ -1,7 +1,7 @@
 use super::ir::TypedField;
 use crate::logical_plan::ir::*;
 use crate::optimizer::analysis::PolicyAnalysis;
-use crate::policy_ir::*;
+use crate::core_ir::ir::types::*;
 
 #[derive(Clone)]
 pub(super) struct Branch {

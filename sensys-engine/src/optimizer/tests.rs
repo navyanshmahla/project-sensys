@@ -75,7 +75,7 @@ fn assert_equivalent(
     let plan = to_logical(ir).unwrap();
     let expected = evaluate_core(ir, input);
     let logical = evaluate_plan(&plan, input);
-    assert_eq!(expected, logical, "PolicyIR and logical oracle disagree");
+    assert_eq!(expected, logical, "core and logical-plan evaluators disagree");
     let result = optimize(&plan, options).unwrap();
     for alternative in &result.alternatives {
         let actual = evaluate_plan(&alternative.plan, input);

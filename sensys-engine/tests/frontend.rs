@@ -4,13 +4,13 @@ use sensys_engine::{CompileError, Compiled, LoweringContext};
 use serde_json::{json, Value};
 use std::{fs, process::Command};
 
-fn compile_sensys_source(source: &str, context: LoweringContext) -> Result<Compiled, CompileError> {
+fn compile(source: &str, context: LoweringContext) -> Result<Compiled, CompileError> {
     Compiled::from_source(source, context)
 }
 
 /// The compiled `program` as JSON.
 fn program(source: &str) -> Value {
-    let compiled = compile_sensys_source(source, ctx()).unwrap();
+    let compiled = compile(source, ctx()).unwrap();
     let artifact: Value = serde_json::from_slice(&compiled.to_json().unwrap()).unwrap();
     assert_eq!(artifact["format"], "sensys.core.v1");
     artifact["program"].clone()
@@ -137,12 +137,12 @@ fn compiles_complete_contract() {
 
 #[test]
 fn serializes_both_formats() {
-    let artifact = compile_sensys_source(source(), ctx()).unwrap();
+    let artifact = compile(source(), ctx()).unwrap();
     let json: Value = serde_json::from_slice(&artifact.to_json().unwrap()).unwrap();
     let a = artifact.to_cbor().unwrap();
     assert_eq!(
         a,
-        compile_sensys_source(source(), ctx())
+        compile(source(), ctx())
             .unwrap()
             .to_cbor()
             .unwrap()
@@ -175,12 +175,12 @@ fn supports_join_group_and_relation_binding() {
 #[test]
 fn rejects_proposed_history_and_forward_bindings() {
     let proposed = source().replace("get_payment.COMPLETED", "get_payment.PROPOSED");
-    assert!(compile_sensys_source(&proposed, ctx())
+    assert!(compile(&proposed, ctx())
         .unwrap_err()
         .to_string()
         .contains("cannot read PROPOSED"));
     let forward = source().replace("FROM get_payment.COMPLETED AS p", "FROM later AS p");
-    assert!(compile_sensys_source(&forward, ctx())
+    assert!(compile(&forward, ctx())
         .unwrap_err()
         .to_string()
         .contains("unknown or forward binding"));
@@ -197,7 +197,7 @@ fn rejects_binding_only_temporal_scope_and_type_errors() {
         REQUIRE event.args.amount == "wrong"
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    let err = compile_sensys_source(src, ctx()).unwrap_err().to_string();
+    let err = compile(src, ctx()).unwrap_err().to_string();
     assert!(err.contains("temporal scope requires"));
 }
 
@@ -255,7 +255,7 @@ fn cli_compiles_json() {
 
 #[test]
 fn rejects_unknown_explicit_language_version() {
-    let CompileError::Parse(err) = compile_sensys_source("SENSYS 3", ctx()).unwrap_err() else {
+    let CompileError::Parse(err) = compile("SENSYS 3", ctx()).unwrap_err() else {
         panic!("expected a parse error")
     };
     assert!(err.message.contains("unsupported"));
@@ -264,7 +264,7 @@ fn rejects_unknown_explicit_language_version() {
 #[test]
 fn restricts_before_anchor_and_preserves_per_source_scopes() {
     let invalid = source().replace("BEFORE event.step", "BEFORE p.step");
-    let err = compile_sensys_source(&invalid, ctx())
+    let err = compile(&invalid, ctx())
         .unwrap_err()
         .to_string();
     assert!(err.contains("exactly `event.step`"));
@@ -295,7 +295,7 @@ fn allows_null_equality_but_rejects_visible_name_shadowing() {
         REQUIRE event.args.count >= 0
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    compile_sensys_source(nullable, ctx()).unwrap();
+    compile(nullable, ctx()).unwrap();
 
     let shadowing = r#"SENSYS 1
       TOOL inspect { ARGS {} RESULT {} }
@@ -306,7 +306,7 @@ fn allows_null_equality_but_rejects_visible_name_shadowing() {
         REQUIRE check EXISTS
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    let err = compile_sensys_source(shadowing, ctx())
+    let err = compile(shadowing, ctx())
         .unwrap_err()
         .to_string();
     assert!(err.contains("conflicts with visible binding"));
@@ -315,10 +315,10 @@ fn allows_null_equality_but_rejects_visible_name_shadowing() {
 #[test]
 fn requires_uppercase_keywords_but_allows_lowercase_keyword_like_fields() {
     let lowercase = source().replace("POLICY refund_limit", "policy refund_limit");
-    assert!(compile_sensys_source(&lowercase, ctx()).is_err());
+    assert!(compile(&lowercase, ctx()).is_err());
 
     let CompileError::Parse(lowercase_header) =
-        compile_sensys_source("sensys 1", ctx()).unwrap_err()
+        compile("sensys 1", ctx()).unwrap_err()
     else {
         panic!("expected a parse error")
     };
@@ -331,21 +331,21 @@ fn requires_uppercase_keywords_but_allows_lowercase_keyword_like_fields() {
         REQUIRE event.args.count > 0 AND event.args.all == TRUE
         ON PASS ALLOW ON FAIL BLOCK
       }"#;
-    compile_sensys_source(valid, ctx()).unwrap();
+    compile(valid, ctx()).unwrap();
 }
 
 proptest! {
     #[test]
     fn arbitrary_source_never_panics(body in ".{0,300}") {
         let source=format!("SENSYS 1\n{body}");
-        let result=std::panic::catch_unwind(||compile_sensys_source(&source,ctx()));
+        let result=std::panic::catch_unwind(||compile(&source,ctx()));
         prop_assert!(result.is_ok());
     }
 }
 
 #[test]
 fn runtime_max_lateness_is_optional_and_lowers_to_nanoseconds() {
-    let without = compile_sensys_source(source(), ctx()).unwrap();
+    let without = compile(source(), ctx()).unwrap();
     assert_eq!(program(source())["runtime"].get("max_lateness"), None);
     assert!(!without
         .to_cbor()
@@ -358,12 +358,12 @@ fn runtime_max_lateness_is_optional_and_lowers_to_nanoseconds() {
     );
     assert_eq!(program(&with)["runtime"]["max_lateness"], "30000000000");
     let duplicate = with.replace("MAX_LATENESS: 30s", "MAX_LATENESS: 30s\n  MAX_LATENESS: 1m");
-    assert!(compile_sensys_source(&duplicate, ctx())
+    assert!(compile(&duplicate, ctx())
         .unwrap_err()
         .to_string()
         .contains("duplicate runtime key"));
     let bad = with.replace("MAX_LATENESS: 30s", "MAX_LATENESS: BLOCK");
-    assert!(compile_sensys_source(&bad, ctx()).is_err());
+    assert!(compile(&bad, ctx()).is_err());
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn decimal_durations_lower_exactly_and_are_never_dropped() {
         "250000"
     );
     for bad in ["1.5ns", "0.0001us"] {
-        assert!(compile_sensys_source(&lateness(bad), ctx())
+        assert!(compile(&lateness(bad), ctx())
             .unwrap_err()
             .to_string()
             .contains("not a whole number of nanoseconds"));
@@ -395,5 +395,5 @@ fn decimal_durations_lower_exactly_and_are_never_dropped() {
         [json!({"window": "within_duration", "nanoseconds": "5400000000000"})]
     );
     let window = source().replace("WITHIN 24h", "WITHIN 0.5ns");
-    assert!(compile_sensys_source(&window, ctx()).is_err());
+    assert!(compile(&window, ctx()).is_err());
 }

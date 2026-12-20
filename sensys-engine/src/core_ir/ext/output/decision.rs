@@ -16,7 +16,7 @@ fn severity(value: &Value) -> Option<usize> {
     }
 }
 
-/// The value of a PolicyIR decision.
+/// The output value of a decision.
 pub(crate) fn value(decision: DecisionIr) -> &'static str {
     match decision {
         DecisionIr::Allow => ORDER[0],

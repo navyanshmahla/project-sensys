@@ -1,5 +1,5 @@
 //! Test-only execution of selected physical algorithms. Does not invoke the
-//! logical, incremental, or PolicyIR executors. Admission is a caller contract.
+//! logical, incremental, or core IR evaluators. Admission is a caller contract.
 use super::{dataflow::*, ir::*};
 use crate::incremental_algebra::{
     ir as a,

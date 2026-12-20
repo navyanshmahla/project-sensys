@@ -939,7 +939,7 @@ fn empty_join_left_does_not_hide_a_demanded_right_fault() {
 
 #[test]
 fn quantifiers_and_boolean_observations_short_circuit_in_sequence_order() {
-    use crate::policy_ir::CollectionQuantifierIr::{All, Any, None};
+    use crate::core_ir::ir::CollectionQuantifierIr::{All, Any, None};
     let mut e = Incremental::new(
         derive(&graph(vec![
             scan("a", 1),

@@ -1006,7 +1006,7 @@ impl Observation {
                 kind,
                 predicate,
             } => {
-                use crate::policy_ir::CollectionQuantifierIr::{All, Any};
+                use crate::core_ir::ir::CollectionQuantifierIr::{All, Any};
                 let Value::Array(items) = read(*node, Demand::Value)?.value()? else {
                     return Err(error("expected array"));
                 };

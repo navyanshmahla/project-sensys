@@ -5,7 +5,7 @@
 //! Totality assumes catalog-validated inputs and an admitted history (unique
 //! event IDs). Optional and unknown schema paths do not receive that guarantee.
 use crate::logical_plan::ir::*;
-use crate::policy_ir::*;
+use crate::core_ir::ir::types::*;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
 use serde::Serialize;
@@ -316,7 +316,7 @@ struct Context<'a> {
 
 /// Validate every node, including unused nodes, before returning any analysis.
 pub(crate) fn analyze(plan: &LogicalProgramPlan) -> Result<ProgramAnalysis, String> {
-    if plan.plan_version != LOGICAL_PLAN_VERSION || plan.source_ir_version != POLICY_IR_VERSION {
+    if plan.plan_version != LOGICAL_PLAN_VERSION || plan.source_ir_version != crate::core_ir::ir::CORE_IR_VERSION {
         return Err("unsupported logical plan or source IR version".into());
     }
     unique_names(plan.catalog.tools.iter().map(|t| t.name.as_str()), "tool")?;
@@ -1615,7 +1615,7 @@ mod tests {
         optional.optional = true;
         LogicalProgramPlan {
             plan_version: LOGICAL_PLAN_VERSION,
-            source_ir_version: POLICY_IR_VERSION,
+            source_ir_version: crate::core_ir::ir::CORE_IR_VERSION,
             catalog: LogicalCatalog {
                 tools: vec![ToolSchemaIr {
                     name: "tool".into(),
