@@ -14,9 +14,14 @@
 //! true}`. Field names never start with `$`.
 //!
 //! Tool events are `{tool, status, step, timestamp, tool_call_id, args,
-//! result?, error?, agent_id?, run_id?}`.
+//! result?, error?, agent_id?, run_id?}`. An event whose envelope is wrong
+//! (not an object, no step, …) is an error. One that breaks the program's
+//! schema (an unknown tool, a wrongly typed argument) is malformed: see
+//! `eval::admit`.
 
+use super::eval::admit::Malformed;
 use super::eval::{CoreEvaluation, CoreEvent, CoreInput};
+use super::explain::{explain, Explanation};
 use super::ir::*;
 use super::tools::{tool_event, ToolStatus};
 use crate::optimizer::reference::value::{literal, Exact};
@@ -25,45 +30,82 @@ use num_bigint::BigInt;
 use serde_json::{json, Map, Value as Json};
 use std::collections::BTreeMap;
 
-/// `{event, history?, environment?}` for a tool-event program.
-pub(crate) fn decode_input(program: &CoreProgram, input: &Json) -> Result<CoreInput, String> {
+/// A decoded decision input, or the reasons its event is malformed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Decoded {
+    Input(Box<CoreInput>),
+    Malformed(Vec<Malformed>),
+}
+
+/// Why an event's JSON could not become an event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EventError {
+    /// The envelope is wrong: a caller bug, never a decision.
+    Envelope(String),
+    /// The event breaks the program's schema.
+    Malformed(Vec<Malformed>),
+}
+
+impl std::fmt::Display for EventError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Envelope(message) => f.write_str(message),
+            Self::Malformed(reasons) => {
+                let text: Vec<String> = reasons.iter().map(|r| r.to_string()).collect();
+                f.write_str(&text.join("; "))
+            }
+        }
+    }
+}
+
+impl From<String> for EventError {
+    fn from(message: String) -> Self {
+        Self::Envelope(message)
+    }
+}
+
+/// `{event, history?, environment?}` for a tool-event program. A malformed
+/// history event is an error: it could never have been stored.
+pub(crate) fn decode_input(program: &CoreProgram, input: &Json) -> Result<Decoded, String> {
     let input = object(input, "input")?;
     known(input, &["event", "history", "environment"], "input")?;
-    let event = decode_tool_event(
-        program,
-        input.get("event").ok_or("input: missing `event`")?,
-        true,
-    )?;
     let history = match input.get("history") {
         None => Vec::new(),
         Some(Json::Array(items)) => items
             .iter()
             .enumerate()
-            .map(|(i, e)| {
-                decode_tool_event(program, e, false).map_err(|m| format!("history[{i}]: {m}"))
-            })
+            .map(|(i, e)| decode_event(program, e, false).map_err(|m| format!("history[{i}]: {m}")))
             .collect::<Result<_, _>>()?,
         Some(_) => return Err("input: `history` must be an array".into()),
     };
-    let empty = Json::Object(Map::new());
-    let environment = decode_fields(
-        &program.environment,
-        input.get("environment").unwrap_or(&empty),
-        "environment",
-        true,
-    )?;
-    Ok(CoreInput {
+    let environment = decode_environment(program, input.get("environment"))?;
+    let event = match decode_event(program, input.get("event").ok_or("input: missing `event`")?, true) {
+        Ok(event) => event,
+        Err(EventError::Envelope(message)) => return Err(message),
+        Err(EventError::Malformed(reasons)) => return Ok(Decoded::Malformed(reasons)),
+    };
+    Ok(Decoded::Input(Box::new(CoreInput {
         event,
         history,
         environment,
-    })
+    })))
 }
 
-fn decode_tool_event(
+/// The environment, with defaults filled in; `None` is `{}`.
+pub(crate) fn decode_environment(
+    program: &CoreProgram,
+    json: Option<&Json>,
+) -> Result<Value, String> {
+    let empty = Json::Object(Map::new());
+    decode_fields(&program.environment, json.unwrap_or(&empty), "environment", true)
+}
+
+/// One tool event. `decided` events are proposals, and may omit `status`.
+pub(crate) fn decode_event(
     program: &CoreProgram,
     json: &Json,
     decided: bool,
-) -> Result<CoreEvent, String> {
+) -> Result<CoreEvent, EventError> {
     let at = if decided { "event" } else { "history event" };
     let e = object(json, at)?;
     known(
@@ -94,10 +136,10 @@ fn decode_tool_event(
         (None, true) => ToolStatus::Proposed,
         (Some(s), _) => serde_json::from_value::<ToolStatus>(s.clone())
             .map_err(|_| format!("{at}: `status` is proposed, completed or failed"))?,
-        (None, false) => return Err(format!("{at}: missing `status`")),
+        (None, false) => return Err(format!("{at}: missing `status`").into()),
     };
     if decided && status != ToolStatus::Proposed {
-        return Err("event: the decided event is a proposal".into());
+        return Err(EventError::Envelope("event: the decided event is a proposal".into()));
     }
     let step = e
         .get("step")
@@ -114,29 +156,31 @@ fn decode_tool_event(
         .event_kinds
         .iter()
         .find(|k| k.name == status.kind())
-        .ok_or_else(|| format!("the program has no `{}` events", status.kind()))?;
-    let variant = kind
-        .variants
-        .iter()
-        .find(|v| v.key == tool)
-        .ok_or_else(|| format!("{at}: unknown tool `{tool}`"))?;
+        .ok_or_else(|| malformed(Malformed::UnknownKind { kind: status.kind().into() }))?;
+    let variant = kind.variants.iter().find(|v| v.key == tool).ok_or_else(|| {
+        malformed(Malformed::UnknownVariant { field: "tool".into(), value: tool.clone() })
+    })?;
     let mut payload = BTreeMap::new();
+    let mut reasons = Vec::new();
     for field in &variant.fields {
         match e.get(&field.name) {
-            Some(v) => {
-                payload.insert(
-                    field.name.clone(),
-                    decode(&field.ty, v, &format!("{tool}.{}", field.name))?,
-                );
-            }
+            Some(v) => match decode(&field.ty, v, &format!("{tool}.{}", field.name)) {
+                Ok(value) => {
+                    payload.insert(field.name.clone(), value);
+                }
+                Err(message) => reasons.push(Malformed::schema(message)),
+            },
             None if field.optional => {}
-            None => return Err(format!("{at}: missing `{}`", field.name)),
+            None => reasons.push(Malformed::schema(format!("missing `{}`", field.name))),
         }
     }
     for key in ["args", "result", "error"] {
         if e.contains_key(key) && !variant.fields.iter().any(|f| f.name == key) {
-            return Err(format!("{at}: a {} event has no `{key}`", status.kind()));
+            reasons.push(Malformed::schema(format!("a {} event has no `{key}`", status.name())));
         }
+    }
+    if !reasons.is_empty() {
+        return Err(EventError::Malformed(reasons));
     }
     let mut metadata = BTreeMap::new();
     for key in ["agent_id", "run_id"] {
@@ -153,6 +197,10 @@ fn decode_tool_event(
         &tool_call_id,
         &payload,
     ))
+}
+
+fn malformed(reason: Malformed) -> EventError {
+    EventError::Malformed(vec![reason])
 }
 
 /// A value of type `ty`; `at` names it in errors.
@@ -344,8 +392,15 @@ pub(crate) fn encode(value: &Value) -> Json {
     }
 }
 
-/// `{outputs, rules: [{id, outcome, emitted, fault}]}`.
-pub(crate) fn encode_evaluation(result: &CoreEvaluation) -> Json {
+/// `{outputs, rules: [{id, outcome, emitted, fault}], malformed,
+/// explanation: {outputs: {name: {value, deciding, overridden, defaulted,
+/// conflict}}, notes}}`. `event` is the decided event, when it decoded.
+pub(crate) fn encode_evaluation(
+    program: &CoreProgram,
+    event: Option<&CoreEvent>,
+    result: &CoreEvaluation,
+) -> Json {
+    let Explanation { outputs, malformed, notes } = explain(program, event, result);
     json!({
         "outputs": result.outputs.iter().map(|(k, v)| (k.clone(), encode(v))).collect::<Map<_, _>>(),
         "rules": result.rules.iter().map(|r| json!({
@@ -364,5 +419,20 @@ pub(crate) fn encode_evaluation(result: &CoreEvaluation) -> Json {
                 Some(Fault::Error(message)) => json!({ "error": message }),
             },
         })).collect::<Vec<_>>(),
+        "malformed": malformed.iter().map(|m| {
+            let mut reason = serde_json::to_value(m).expect("reasons serialize");
+            reason["message"] = json!(m.to_string());
+            reason
+        }).collect::<Vec<_>>(),
+        "explanation": {
+            "outputs": outputs.iter().map(|(name, o)| (name.clone(), json!({
+                "value": encode(&o.value),
+                "deciding": o.deciding,
+                "overridden": o.overridden,
+                "defaulted": o.defaulted,
+                "conflict": o.conflict,
+            }))).collect::<Map<_, _>>(),
+            "notes": notes,
+        },
     })
 }

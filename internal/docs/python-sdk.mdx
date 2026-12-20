@@ -198,6 +198,9 @@ decision = compiled.evaluate(
 )
 decision.decision                 # "block"
 decision.rules                    # [RuleResult(id, outcome, emitted, fault)]
+decision.explanation["decision"]  # OutputExplanation(value, deciding, overridden, defaulted, conflict)
+decision.malformed                # [] or the reasons the event was refused
+decision.notes                    # e.g. [{"note": "unknown_agent", "agent_id": None}]
 ```
 
 - `s.tool_event` takes a timezone-aware `datetime` or integer nanoseconds as
@@ -205,8 +208,17 @@ decision.rules                    # [RuleResult(id, outcome, emitted, fault)]
   can be decided), `completed` or `failed`.
 - A rule's `outcome` is `not_applicable`, `pass`, `fail`, `missing` or
   `error`.
-- Values are decoded strictly against the program's schema. A value of the
-  wrong type raises `SensysError` instead of being converted.
+- Values are decoded strictly against the program's schema, and are never
+  converted.
+- A bad `event` does not raise. It is decided as **malformed**: the decision
+  is the program's malformed decision (BLOCK unless `p.runtime(malformed_event=)`
+  says otherwise), no rule runs, and `decision.malformed` says why (an unknown
+  tool, a wrongly typed argument, a step that does not increase, a reused
+  `tool_call_id`, or a timestamp beyond `max_lateness`).
+- A bad `history` raises `SensysError`: such events could never have been
+  recorded. So does an event without `step`, `timestamp` or `tool_call_id`.
+- `decision.explanation` says which rules decided each output and which were
+  overridden. See [Core IR](/docs/core-ir#explanations).
 
 ## Errors
 

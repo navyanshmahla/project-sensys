@@ -9,6 +9,7 @@
 //! (`validate`). Faults for malformed programs exist only so that evaluation
 //! never panics.
 
+pub(crate) mod admit;
 mod expr;
 mod query;
 
@@ -61,6 +62,8 @@ pub(crate) struct CoreEvaluation {
     pub rules: Vec<RuleEvaluation>,
     /// Combined value of every declared output.
     pub outputs: BTreeMap<String, Value>,
+    /// Why the decided event was malformed; empty when rules ran (`admit`).
+    pub malformed: Vec<admit::Malformed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +120,36 @@ pub(crate) fn evaluate(
         };
         outputs.insert(output.name.clone(), value);
     }
-    CoreEvaluation { rules, outputs }
+    CoreEvaluation {
+        rules,
+        outputs,
+        malformed: Vec::new(),
+    }
+}
+
+/// A history event that was not admitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Rejected {
+    /// Its position in the history.
+    pub index: usize,
+    pub reasons: Vec<admit::Malformed>,
+}
+
+/// One decision with admission: the history must be an admitted log, and a
+/// decided event that cannot follow it is malformed (see `admit`).
+pub(crate) fn decide(
+    program: &CoreProgram,
+    registry: &Registry,
+    input: &CoreInput,
+) -> Result<CoreEvaluation, Rejected> {
+    let tip = admit::Tip::of(program, &input.history)
+        .map_err(|(index, reasons)| Rejected { index, reasons })?;
+    let reasons = tip.check(program, &input.event);
+    Ok(if reasons.is_empty() {
+        evaluate(program, registry, input)
+    } else {
+        admit::malformed(program, registry, reasons)
+    })
 }
 
 /// Force one let and its dependencies without evaluating the trigger or the

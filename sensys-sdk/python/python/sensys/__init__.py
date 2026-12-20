@@ -14,7 +14,17 @@ Expressions are built, never run: use `&`, `|`, `~` for and/or/not.
 """
 
 from ._native import SensysError
-from .compiled import MISSING, Compiled, Decision, Report, RuleResult, Warning, load, tool_event
+from .compiled import (
+    MISSING,
+    Compiled,
+    Decision,
+    OutputExplanation,
+    Report,
+    RuleResult,
+    Warning,
+    load,
+    tool_event,
+)
 from .expr import Expr, all, any, array, call, count, env, event, max, min, none, record, sum
 from .program import Program, Tool
 from .query import Builder, Query, Source
@@ -24,7 +34,7 @@ from .values import ALLOW, BLOCK, REQUIRE_HUMAN_APPROVAL, WARN, duration, percen
 __all__ = [
     "ALLOW", "BLOCK", "MISSING", "REQUIRE_HUMAN_APPROVAL", "WARN",
     "Any", "Array", "Boolean", "Builder", "Compiled", "Decision", "Duration", "Expr", "Null", "Number",
-    "Object", "Optional", "Program", "Query", "Report", "RuleResult", "SensysError", "Source", "String",
+    "Object", "Optional", "OutputExplanation", "Program", "Query", "Report", "RuleResult", "SensysError", "Source", "String",
     "Timestamp", "Tool", "Type", "Warning",
     "all", "any", "array", "call", "count", "duration", "env", "event", "load", "max", "min", "none",
     "percent", "record", "sum", "tool_event",

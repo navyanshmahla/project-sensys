@@ -40,7 +40,7 @@ impl ToolStatus {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Proposed => "proposed",
             Self::Completed => "completed",

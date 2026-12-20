@@ -143,6 +143,47 @@ optimizer's rewrites and every executor are tested against it.
   exist, never the ordering keys or the projection.
 - Results never depend on storage order.
 
+### Admission and malformed events
+
+`core_ir/eval/admit.rs` says which events may enter a log. An event is
+admitted when:
+
+- it fits its kind's schema: a declared kind and variant, no missing or
+  undeclared fields, and every value of the declared type;
+- its step is greater than every earlier step;
+- its id has not been used;
+- it is not more than `runtime.max_lateness` behind the newest timestamp.
+  Without `max_lateness`, timestamps may interleave freely.
+
+A history event that breaks a rule is rejected and never stored. A decided
+event that breaks one is **malformed**:
+
+- no rule runs;
+- every output takes its `runtime.malformed` value (the output's default when
+  none is declared; `.sensys` sets `MALFORMED_EVENT`, BLOCK by default);
+- every rule reports `error` with the fault `malformed event`;
+- the result lists the reasons: `unknown_kind`, `unknown_variant`, `schema`,
+  `step_not_increasing`, `duplicate_id` or `late`.
+
+`evaluate` is the evaluator without admission. `decide` is admission followed
+by `evaluate`, and is what the API and the runtime use.
+
+### Explanations
+
+`core_ir/explain.rs` derives an explanation from a result. It never changes
+the result. For each output it gives:
+
+| Field | Meaning |
+|---|---|
+| `deciding` | the rules whose emitted value is the output's value, in rule order |
+| `overridden` | the rules that emitted a different value |
+| `defaulted` | no rule emitted, so the output's default applied |
+| `conflict` | the rules that emitted did not all emit the same value |
+
+It also carries notes. `unknown_agent` is added when the program lists
+`agents` and the event's `metadata.agent_id` is absent or not listed. A note
+never affects the result.
+
 ## Tool events
 
 Tool calls are an event pack in `core_ir/tools.rs`. It has three kinds,

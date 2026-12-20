@@ -105,9 +105,31 @@ def test_errors_and_exact_numbers():
     assert set(error.rules[0].fault) == {"error"}
 
 
-def test_bad_input_is_rejected():
+def test_bad_events_are_malformed_and_bad_history_is_rejected():
     compiled = docs_refunds.program().compile()
-    with pytest.raises(s.SensysError, match="amount"):
-        compiled.evaluate(refund(1, "lots"), [], ENV)
-    with pytest.raises(s.SensysError, match="unknown tool"):
-        compiled.evaluate(s.tool_event("nope", step=1, timestamp=1), [], ENV)
+    # A bad event is decided: the malformed decision (BLOCK), and no rule ran.
+    bad = compiled.evaluate(refund(1, "lots"), [], ENV)
+    assert bad.decision == "block"
+    assert bad.malformed[0]["reason"] == "schema" and "amount" in bad.malformed[0]["message"]
+    assert {r.outcome for r in bad.rules} == {"error"}
+    unknown = compiled.evaluate(s.tool_event("nope", step=1, timestamp=1), [], ENV)
+    assert [m["reason"] for m in unknown.malformed] == ["unknown_variant"]
+    stale = compiled.evaluate(refund(1, 10), [verify(1)], ENV)
+    assert [m["reason"] for m in stale.malformed] == ["step_not_increasing"]
+    # A history that could never have been recorded is the caller's bug.
+    with pytest.raises(s.SensysError, match=r"history\[1\]: step 1"):
+        compiled.evaluate(refund(5, 10), [verify(1), verify(1)], ENV)
+
+
+def test_decisions_are_explained(programs):
+    python, _ = programs
+    event, history, env, _, _ = SCENARIOS["duplicate"]
+    decision = python.evaluate(event, history, env)
+    explained = decision.explanation["decision"]
+    assert explained.value == "block"
+    assert explained.deciding == ["prevent_duplicate_refund"]
+    assert "refund_cooldown" in explained.overridden  # it only warned
+    assert explained.conflict and not explained.defaulted
+    assert decision.malformed == []
+    # The docs program lists its agents, and these events name none.
+    assert decision.notes == [{"note": "unknown_agent", "agent_id": None}]

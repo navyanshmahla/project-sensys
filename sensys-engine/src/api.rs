@@ -11,11 +11,12 @@
 
 use crate::compiled::CORE_FORMAT;
 use crate::core_ir::draft::{finish, DraftError, DraftProgram};
-use crate::core_ir::io::{decode_input, encode_evaluation};
+use crate::core_ir::eval::admit::malformed;
+use crate::core_ir::io::{decode_input, encode_evaluation, Decoded};
 use crate::core_ir::ir::{CoreProgram, EventKindDecl, Origin};
 use crate::core_ir::tools::tool_event_kinds as tool_kinds;
 use crate::core_ir::validate::validate_schema;
-use crate::core_ir::{evaluate as evaluate_program, Registry};
+use crate::core_ir::{decide, Registry};
 use crate::frontend::{compile_sensys_core_diagnostics, LoweringContext};
 use crate::logical_plan::ir::ToolSchemaIr;
 use serde_json::{json, Value as Json};
@@ -129,13 +130,27 @@ pub fn check(program: &str) -> ApiResult {
 }
 
 /// One decision: `{event, history?, environment?}` in (see `core_ir::io`),
-/// `{outputs, rules}` out.
+/// `{outputs, rules, malformed, explanation}` out. The history must be an
+/// admitted log; a decided event that cannot follow it is malformed and gets
+/// the program's malformed values without any rule running.
 pub fn evaluate(program: &str, input: &str) -> ApiResult {
     let program = load(program)?;
+    let registry = Registry::builtin();
     let input: Json =
         serde_json::from_str(input).map_err(|e| message(format!("invalid JSON: {e}")))?;
-    let input = decode_input(&program, &input).map_err(message)?;
-    Ok(encode_evaluation(&evaluate_program(&program, &Registry::builtin(), &input)).to_string())
+    let result = match decode_input(&program, &input).map_err(message)? {
+        Decoded::Malformed(reasons) => {
+            encode_evaluation(&program, None, &malformed(&program, &registry, reasons))
+        }
+        Decoded::Input(input) => {
+            let evaluation = decide(&program, &registry, &input).map_err(|rejected| {
+                let reasons: Vec<String> = rejected.reasons.iter().map(|r| r.to_string()).collect();
+                message(format!("history[{}]: {}", rejected.index, reasons.join("; ")))
+            })?;
+            encode_evaluation(&program, Some(&input.event), &evaluation)
+        }
+    };
+    Ok(result.to_string())
 }
 
 /// The registered extensions.

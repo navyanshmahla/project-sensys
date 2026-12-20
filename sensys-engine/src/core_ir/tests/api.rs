@@ -2,9 +2,9 @@
 //! agree with the in-crate paths.
 
 use crate::api;
-use crate::core_ir::io::encode_evaluation;
+use crate::core_ir::io::{decode_input, encode_evaluation, Decoded};
 use crate::core_ir::tools::tool_input;
-use crate::core_ir::{evaluate, CoreProgram, Registry};
+use crate::core_ir::{decide, CoreProgram, Registry};
 use crate::frontend::{parse_sensys, validate_sensys, LoweringContext};
 use crate::optimizer::reference::{Event, EventStatus, Input, Value};
 use serde_json::{json, Map, Value as Json};
@@ -97,24 +97,34 @@ pub(crate) fn input_json(input: &Input) -> String {
     .to_string()
 }
 
-/// `api::evaluate` agrees with the core evaluator whenever the input's JSON
-/// decodes back to the same input. Random sweeps include wrongly typed
-/// values that JSON cannot carry (a timestamp where a number is declared);
-/// those are rejected or coerced. Returns whether the input round-tripped.
+/// `api::evaluate` agrees with `decide` whenever the input's JSON decodes
+/// back to the same input. Random sweeps include wrongly typed values that
+/// JSON cannot carry (a timestamp where a number is declared); those are
+/// rejected or coerced. Returns whether the input round-tripped and its
+/// rules ran (an admitted history and a well-formed event).
 pub(crate) fn api_agrees(program: &str, core: &CoreProgram, input: &Input) -> bool {
     let text = input_json(input);
     let expected = tool_input(input);
-    match crate::core_ir::io::decode_input(core, &serde_json::from_str(&text).unwrap()) {
-        Ok(decoded) if decoded == expected => {}
+    match decode_input(core, &serde_json::from_str(&text).unwrap()) {
+        Ok(Decoded::Input(decoded)) if *decoded == expected => {}
         _ => return false,
     }
-    let got: Json = serde_json::from_str(&api::evaluate(program, &text).unwrap()).unwrap();
-    assert_eq!(
-        got,
-        encode_evaluation(&evaluate(core, &Registry::builtin(), &expected)),
-        "input {text}"
-    );
-    true
+    let got = api::evaluate(program, &text);
+    match decide(core, &Registry::builtin(), &expected) {
+        Err(_) => {
+            assert!(got.is_err(), "input {text}");
+            false
+        }
+        Ok(evaluation) => {
+            let got: Json = serde_json::from_str(&got.unwrap()).unwrap();
+            assert_eq!(
+                got,
+                encode_evaluation(core, Some(&expected.event), &evaluation),
+                "input {text}"
+            );
+            evaluation.malformed.is_empty()
+        }
+    }
 }
 
 #[test]
@@ -203,14 +213,108 @@ POLICY p { WHEN pay.PROPOSED REQUIRE event.args.amount <= env.limit ON PASS ALLO
     assert_eq!(outcome(json!({"amount": "5/2"})), "allow");
     assert_eq!(outcome(json!({"amount": 2.500001})), "block");
     assert_eq!(outcome(json!({"amount": 0.1, "note": null})), "allow");
+    // A schema violation is a malformed event: the malformed decision
+    // (BLOCK by default), the reason, and no rule ran.
     for (bad, why) in [
         (json!({}), "missing `amount`"),
         (json!({"amount": "x"}), "exact number"),
         (json!({"amount": 1, "extra": 1}), "no field `extra`"),
     ] {
-        if let Ok(text) = decide(bad.clone()) {
-            panic!("{bad} decoded: {text}");
-        }
-        assert!(decide(bad).unwrap_err().contains(why));
+        let r: Json = serde_json::from_str(&decide(bad.clone()).unwrap()).unwrap();
+        assert_eq!(r["outputs"]["decision"], "block", "{bad}");
+        assert_eq!(r["malformed"][0]["reason"], "schema", "{bad}");
+        assert!(r["malformed"][0]["message"].as_str().unwrap().contains(why), "{r}");
+        assert_eq!(r["rules"][0]["outcome"], "error");
+        assert_eq!(r["rules"][0]["fault"]["error"], "malformed event");
     }
+}
+
+#[test]
+fn admission_and_explanations() {
+    let source = "SENSYS 1
+TOOL pay { ARGS { amount: number } RESULT {} }
+TOOL ping { ARGS {} RESULT {} }
+AGENTS { teller }
+RUNTIME { MALFORMED_EVENT: REQUIRE_HUMAN_APPROVAL MAX_LATENESS: 10ns }
+POLICY small { WHEN pay.PROPOSED REQUIRE event.args.amount <= 10 ON PASS ALLOW ON FAIL WARN }
+POLICY tiny { WHEN pay.PROPOSED REQUIRE event.args.amount <= 5 ON PASS ALLOW ON FAIL BLOCK }";
+    let program = api::compile_source(source, "p.sensys", ctx()).unwrap();
+    let event = |tool: &str, status: &str, step: u64, time: i64, id: &str| -> Json {
+        let mut e = json!({"tool": tool, "status": status, "step": step, "timestamp": time,
+                           "tool_call_id": id, "args": {}, "agent_id": "teller"});
+        if tool == "pay" {
+            e["args"] = json!({"amount": 7});
+        }
+        if status == "completed" {
+            e["result"] = json!({});
+        }
+        e
+    };
+    let run = |event: Json, history: Vec<Json>| -> Result<Json, String> {
+        let input = json!({"event": event, "history": history});
+        api::evaluate(&program, &input.to_string()).map(|t| serde_json::from_str(&t).unwrap())
+    };
+    let history = || vec![event("ping", "completed", 1, 100, "a"), event("ping", "completed", 2, 90, "b")];
+
+    // Rules ran: `small` passed to allow, `tiny` failed to block.
+    let ok = run(event("pay", "proposed", 3, 95, "c"), history()).unwrap();
+    assert_eq!(ok["malformed"], json!([]));
+    assert_eq!(
+        ok["explanation"]["outputs"]["decision"],
+        json!({"value": "block", "deciding": ["tiny"], "overridden": ["small"],
+               "defaulted": false, "conflict": true})
+    );
+    assert_eq!(ok["explanation"]["notes"], json!([]));
+
+    // No rule applies: the default decided.
+    let unmatched = run(event("ping", "proposed", 3, 95, "c"), history()).unwrap();
+    assert_eq!(
+        unmatched["explanation"]["outputs"]["decision"],
+        json!({"value": "block", "deciding": [], "overridden": [], "defaulted": true, "conflict": false})
+    );
+
+    // An unlisted or absent agent is only noted.
+    let mut stranger = event("pay", "proposed", 3, 95, "c");
+    stranger["agent_id"] = json!("mallory");
+    let noted = run(stranger.clone(), history()).unwrap();
+    assert_eq!(noted["outputs"], ok["outputs"]);
+    assert_eq!(noted["explanation"]["notes"], json!([{"note": "unknown_agent", "agent_id": "mallory"}]));
+    stranger.as_object_mut().unwrap().remove("agent_id");
+    assert_eq!(
+        run(stranger, history()).unwrap()["explanation"]["notes"],
+        json!([{"note": "unknown_agent", "agent_id": null}])
+    );
+
+    // Malformed decided events: the declared malformed value, no rule ran.
+    for (bad, reason) in [
+        (event("pay", "proposed", 2, 95, "c"), "step_not_increasing"),
+        (event("pay", "proposed", 3, 95, "a"), "duplicate_id"),
+        (event("pay", "proposed", 3, 89, "c"), "late"),
+        (event("wire", "proposed", 3, 95, "c"), "unknown_variant"),
+    ] {
+        let r = run(bad.clone(), history()).unwrap();
+        assert_eq!(r["malformed"][0]["reason"], reason, "{r}");
+        assert_eq!(r["outputs"]["decision"], "require_human_approval");
+        let explained = &r["explanation"]["outputs"]["decision"];
+        assert_eq!(explained["deciding"], json!([]), "{r}");
+        assert_eq!(explained["defaulted"], false);
+        assert!(r["rules"].as_array().unwrap().iter().all(|rule| rule["outcome"] == "error"));
+    }
+    // Exactly `max_lateness` behind the newest timestamp is still on time.
+    assert_eq!(run(event("pay", "proposed", 3, 90, "c"), history()).unwrap()["malformed"], json!([]));
+
+    // A history that could not have been admitted is an error.
+    for (bad, why) in [
+        (vec![event("ping", "completed", 2, 100, "a"), event("ping", "completed", 2, 100, "b")], "history[1]: step 2"),
+        (vec![event("ping", "completed", 1, 100, "a"), event("ping", "completed", 2, 100, "a")], "already used"),
+        (vec![event("ping", "completed", 1, 100, "a"), event("ping", "completed", 2, 80, "b")], "max_lateness"),
+        (vec![event("wire", "completed", 1, 100, "a")], "history[0]: unknown tool `wire`"),
+    ] {
+        let error = run(event("pay", "proposed", 9, 100, "z"), bad).unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+    // A broken envelope is an error too, never a decision.
+    let mut envelope = event("pay", "proposed", 3, 95, "c");
+    envelope.as_object_mut().unwrap().remove("step");
+    assert!(run(envelope, history()).unwrap_err().contains("`step`"));
 }

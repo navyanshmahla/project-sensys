@@ -135,15 +135,46 @@ class RuleResult:
 
 
 @dataclass(frozen=True)
+class OutputExplanation:
+    """Why one output got its value."""
+
+    value: object
+    deciding: list  # ids of the rules that emitted the final value
+    overridden: list  # ids of the rules that emitted something else
+    defaulted: bool  # no rule emitted; the output's default applied
+    conflict: bool  # the rules that emitted did not agree
+
+
+@dataclass(frozen=True)
 class Decision:
-    """The result of one decision."""
+    """The result of one decision.
+
+    `malformed` lists why the event was refused (an unknown tool, a wrongly
+    typed argument, a step that does not increase, ...). Then no rule ran and
+    every output has the program's malformed value."""
 
     outputs: dict
     rules: list
+    malformed: list  # dicts with `reason` and `message`
+    explanation: dict  # output name -> OutputExplanation
+    notes: list  # dicts with `note`, e.g. unknown_agent
 
     @property
     def decision(self) -> str:
         return self.outputs["decision"]
+
+
+def _decision(result: dict) -> Decision:
+    return Decision(
+        outputs=_decode(result["outputs"]),
+        rules=[RuleResult(r["id"], r["outcome"], _decode(r["emitted"]), r["fault"]) for r in result["rules"]],
+        malformed=result["malformed"],
+        explanation={
+            name: OutputExplanation(_decode(o["value"]), o["deciding"], o["overridden"], o["defaulted"], o["conflict"])
+            for name, o in result["explanation"]["outputs"].items()
+        },
+        notes=result["explanation"]["notes"],
+    )
 
 
 @dataclass(frozen=True)
@@ -200,13 +231,14 @@ class Compiled:
         return Report(warnings, report["text"])
 
     def evaluate(self, event: dict, history=(), env: dict | None = None) -> Decision:
-        """Decide a proposed tool call (see `tool_event`) given earlier calls."""
+        """Decide a proposed tool call (see `tool_event`) given earlier calls.
+
+        `history` must be a valid log (steps increase, ids are unique); if it
+        is not, this raises. A bad `event` does not raise: it is decided as
+        malformed (see `Decision.malformed`)."""
         payload = {"event": _encode(event), "history": [_encode(e) for e in history], "environment": _encode(env or {})}
         result = json.loads(native(_native.evaluate, self._artifact, json.dumps(payload)))
-        return Decision(
-            outputs=_decode(result["outputs"]),
-            rules=[RuleResult(r["id"], r["outcome"], _decode(r["emitted"]), r["fault"]) for r in result["rules"]],
-        )
+        return _decision(result)
 
     def __eq__(self, other):
         return isinstance(other, Compiled) and self.to_json() == other.to_json()
