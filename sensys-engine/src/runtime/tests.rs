@@ -654,6 +654,20 @@ fn a_decision_says_why_in_words() {
             "BLOCK: the event is malformed: step 1 does not come after step 1; event id `s-1` was already used."
         );
 
+        // Of several checks, the reason quotes the one that failed.
+        let two = "SENSYS 1\nTOOL pay { ARGS { user: string amount: number } RESULT {} }\n\
+            POLICY both { WHEN pay.PROPOSED REQUIRE event.args.amount > 0 REQUIRE event.args.user != \"root\"\n\
+            ON PASS ALLOW ON FAIL BLOCK }";
+        let mut checks = Runtime::open_backend(&program(two), "{}", backend).unwrap();
+        assert_eq!(
+            why(&mut checks, pay("s", "proposed", 1, "root", 5)),
+            "BLOCK by both: failed `event.args.user != \"root\"`."
+        );
+        assert_eq!(
+            why(&mut checks, pay("s", "proposed", 1, "root", 0)),
+            "BLOCK by both: failed `event.args.amount > 0`."
+        );
+
         // What a let found is named: the first three, oldest first.
         let mut runtime = Runtime::open_backend(&judged_program(), "{}", backend).unwrap();
         for step in 1..=5u64 {
