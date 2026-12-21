@@ -23,6 +23,7 @@ use serde_json::{json, Map, Value as Json};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub struct Decisions {
     base_url: String,
     path: String,

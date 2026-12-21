@@ -2,11 +2,13 @@
 prints its port, then answers POSTs like a System 1 decision model.
 
 Every `noul` question gets 0.97 when the state mentions a floor price and
-0.02 otherwise. A state containing DOWN gets HTTP 503. Requests are logged
+0.02 otherwise. A state containing DOWN gets HTTP 503, and one containing
+SLOW is answered after 0.3 seconds. Requests are logged
 to the file named by argv[1], one JSON line each."""
 
 import json
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 
@@ -16,6 +18,8 @@ class Handler(BaseHTTPRequestHandler):
         with open(sys.argv[1], "a") as log:
             log.write(json.dumps({"path": self.path, "auth": self.headers.get("Authorization"), "body": body}) + "\n")
         state = body["state"]
+        if "SLOW" in state:
+            time.sleep(0.3)
         if "DOWN" in state:
             self.send_response(503)
             self.end_headers()

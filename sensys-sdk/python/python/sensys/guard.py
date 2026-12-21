@@ -21,6 +21,8 @@ It is not a proxy and calls no agent model: a host tells it what happened.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import os
 from dataclasses import dataclass, field
@@ -71,20 +73,19 @@ class Verdict:
     raw: dict | None = None  # the engine's whole decision
 
 
-def _judge(model):
-    """A Python callable as the native side calls it: JSON in, JSON out."""
+def _answers(answers) -> dict:
+    """A callable's answers as the native side takes them."""
+    out = {}
+    for name, answer in (answers or {}).items():
+        if isinstance(answer, bool):
+            answer = 1.0 if answer else 0.0
+        if answer is not None:
+            out[name] = {"p": float(answer)}
+    return out
 
-    def ask(state: str, questions: str) -> str:
-        answers = model(state, json.loads(questions)) or {}
-        out = {}
-        for name, answer in answers.items():
-            if isinstance(answer, bool):
-                answer = 1.0 if answer else 0.0
-            if answer is not None:
-                out[name] = float(answer)
-        return json.dumps(out)
 
-    return ask
+def _unanswered(questions: list, error: str) -> dict:
+    return {q["name"]: {"error": error} for q in questions}
 
 
 class Guard:
@@ -95,25 +96,28 @@ class Guard:
     probability}` where `questions` is `[{name, question, system}]` and a
     probability is the chance of yes (a bool also works). A question it
     leaves out, or an exception, is no answer: the policy then takes its
-    `on_missing` decision, and the verdict lists it in `unanswered`.
+    `on_missing` decision, and the verdict lists it in `unanswered`. The
+    callable may be an `async def`; that works with the async methods only.
 
     `journal` is a file every event and verdict is appended to (see
     `verify_journal`, `replay_journal`). `store` is a directory for
-    `checkpoint()`; it implies the dbsp backend."""
+    `checkpoint()`; it implies the dbsp backend.
+
+    A guard belongs to the thread that made it."""
 
     def __init__(self, compiled, env=None, model=None, backend="reference", store=None, journal=None):
         if store is not None:
             store, backend = os.fspath(store), "dbsp"
-        decisions = judge = None
+        self._decisions = self._model = None
         if isinstance(model, DecisionModel):
-            decisions = model._config()
+            self._decisions = native(_native.Decisions, model._config())
         elif callable(model):
-            judge = _judge(model)
+            self._model = model
         elif model is not None:
             raise SensysError("model is a DecisionModel or a callable (state, questions) -> {name: probability}")
         self._native = native(
             _native.Guard, compiled._artifact, json.dumps(_encode(env or {})), backend, store,
-            None if journal is None else os.fspath(journal), decisions, judge,
+            None if journal is None else os.fspath(journal),
         )
         self.warnings = self._native.warnings()
 
@@ -125,18 +129,80 @@ class Guard:
         same directory continues from here; what came after is gone."""
         native(self._native.checkpoint)
 
-    def _submit(self, session: str, input: dict, agent_id, timestamp) -> Verdict:
+    def _prepare(self, session: str, input: dict, agent_id, timestamp):
         options = {"agent_id": agent_id}
         if timestamp is not None:
             options["timestamp"] = _encode(timestamp)
-        text = native(self._native.submit, session, json.dumps(_encode(input)), json.dumps(options))
-        return Verdict(**json.loads(text))
+        return native(self._native.prepare, session, json.dumps(_encode(input)), json.dumps(options))
+
+    def _commit(self, pending, answers: dict) -> Verdict:
+        return Verdict(**json.loads(native(self._native.commit, pending, json.dumps(answers))))
+
+    def _submit(self, session: str, input: dict, agent_id, timestamp) -> Verdict:
+        pending = self._prepare(session, input, agent_id, timestamp)
+        questions = json.loads(pending.questions)
+        if not questions:
+            answers = {}
+        elif self._decisions is not None:
+            answers = json.loads(self._decisions.ask(pending.state, pending.questions))
+        elif self._model is not None:
+            try:
+                answers = self._model(pending.state, questions)
+                if inspect.isawaitable(answers):
+                    getattr(answers, "close", lambda: None)()
+                    raise TypeError("an async decision model needs the async methods (acall, aresult, amessage)")
+                answers = _answers(answers)
+            except Exception as error:  # the model failing is no answer, not a crash
+                answers = _unanswered(questions, f"{type(error).__name__}: {error}")
+        else:
+            answers = _unanswered(questions, "no decision model is configured")
+        return self._commit(pending, answers)
+
+    async def _asubmit(self, session: str, input: dict, agent_id, timestamp) -> Verdict:
+        """`_submit` that does not hold the event loop while the model
+        answers: the request, or a plain callable, runs in a thread."""
+        pending = self._prepare(session, input, agent_id, timestamp)
+        questions = json.loads(pending.questions)
+        if not questions:
+            answers = {}
+        elif self._decisions is not None:
+            answers = json.loads(await asyncio.to_thread(self._decisions.ask, pending.state, pending.questions))
+        elif self._model is not None:
+            try:
+                if inspect.iscoroutinefunction(self._model):
+                    answers = await self._model(pending.state, questions)
+                else:
+                    answers = await asyncio.to_thread(self._model, pending.state, questions)
+                    if inspect.isawaitable(answers):
+                        answers = await answers
+                answers = _answers(answers)
+            except Exception as error:
+                answers = _unanswered(questions, f"{type(error).__name__}: {error}")
+        else:
+            answers = _unanswered(questions, "no decision model is configured")
+        return self._commit(pending, answers)
+
+
+def _call(id, tool, args) -> dict:
+    return {"call": {"id": id, "tool": tool, "args": args or {}}}
+
+
+def _result(id, result) -> dict:
+    return {"result": {"id": id, "result": {} if result is None else result}}
+
+
+def _message(sender, text, id, to) -> dict:
+    return {"message": {"from": sender, "text": text, "id": id, "to": to}}
 
 
 class GuardSession:
     """One session of a `Guard`: one instance of an agent. Every method
     takes `agent_id=` and `timestamp=` (a timezone-aware datetime or integer
-    nanoseconds; default: now)."""
+    nanoseconds; default: now).
+
+    `acall`, `aresult`, `afailed` and `amessage` are the same for async
+    code: they do not hold the event loop while the decision model answers.
+    Await one before starting the next on the same session."""
 
     def __init__(self, guard: Guard, id: str):
         self.guard, self.id = guard, id
@@ -144,14 +210,12 @@ class GuardSession:
     def call(self, tool: str, args: dict | None = None, *, id: str, agent_id=None, timestamp=None) -> Verdict:
         """The model proposed a tool call: may it run. `id` names the call
         until its result."""
-        input = {"call": {"id": id, "tool": tool, "args": args or {}}}
-        return self.guard._submit(self.id, input, agent_id, timestamp)
+        return self.guard._submit(self.id, _call(id, tool, args), agent_id, timestamp)
 
     def result(self, id: str, result=None, *, agent_id=None, timestamp=None) -> Verdict:
         """The call `id` returned: may the model see the result. A refused
         result stays in the history as withheld."""
-        input = {"result": {"id": id, "result": {} if result is None else result}}
-        return self.guard._submit(self.id, input, agent_id, timestamp)
+        return self.guard._submit(self.id, _result(id, result), agent_id, timestamp)
 
     def failed(self, id: str, error=None, *, agent_id=None, timestamp=None) -> Verdict:
         """The call `id` failed."""
@@ -163,8 +227,22 @@ class GuardSession:
     ) -> Verdict:
         """A message was written by `sender` ("user", "agent", "system" or
         any name): may it be delivered. A refused message is not kept."""
-        message = {"from": sender, "text": text, "id": id, "to": to}
-        return self.guard._submit(self.id, {"message": message}, agent_id, timestamp)
+        return self.guard._submit(self.id, _message(sender, text, id, to), agent_id, timestamp)
+
+    async def acall(self, tool: str, args: dict | None = None, *, id: str, agent_id=None, timestamp=None) -> Verdict:
+        return await self.guard._asubmit(self.id, _call(id, tool, args), agent_id, timestamp)
+
+    async def aresult(self, id: str, result=None, *, agent_id=None, timestamp=None) -> Verdict:
+        return await self.guard._asubmit(self.id, _result(id, result), agent_id, timestamp)
+
+    async def afailed(self, id: str, error=None, *, agent_id=None, timestamp=None) -> Verdict:
+        return await self.guard._asubmit(self.id, {"failed": {"id": id, "error": error}}, agent_id, timestamp)
+
+    async def amessage(
+        self, sender: str, text: str, *, id: str | None = None, to: str | None = None,
+        agent_id=None, timestamp=None,
+    ) -> Verdict:
+        return await self.guard._asubmit(self.id, _message(sender, text, id, to), agent_id, timestamp)
 
     @property
     def context(self) -> list:
