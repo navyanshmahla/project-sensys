@@ -1,0 +1,2316 @@
+{
+ "format": "sensys.core.v1",
+ "program": {
+  "agents": [],
+  "environment": [],
+  "environment_id": "default",
+  "event_kinds": [
+   {
+    "fields": [
+     {
+      "name": "tool",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "status",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "tool_call_id",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "step",
+      "optional": false,
+      "type": {
+       "type": "number"
+      }
+     },
+     {
+      "name": "metadata",
+      "optional": false,
+      "type": {
+       "fields": [
+        {
+         "name": "agent_id",
+         "optional": true,
+         "type": {
+          "type": "string"
+         }
+        },
+        {
+         "name": "run_id",
+         "optional": true,
+         "type": {
+          "type": "string"
+         }
+        },
+        {
+         "name": "timestamp",
+         "optional": false,
+         "type": {
+          "type": "timestamp"
+         }
+        }
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "context",
+      "optional": true,
+      "type": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     {
+      "name": "judgments",
+      "optional": true,
+      "type": {
+       "fields": [
+        {
+         "name": "internal_pricing",
+         "optional": true,
+         "type": {
+          "fields": [
+           {
+            "name": "answer",
+            "optional": false,
+            "type": {
+             "type": "boolean"
+            }
+           },
+           {
+            "name": "score",
+            "optional": false,
+            "type": {
+             "type": "number"
+            }
+           }
+          ],
+          "type": "object"
+         }
+        }
+       ],
+       "type": "object"
+      }
+     }
+    ],
+    "key": "tool",
+    "name": "tool_proposed",
+    "variants": [
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "path",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       }
+      ],
+      "key": "read_file",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 9,
+       "text": "read = p.tool(\"read_file\", args={\"path\": s.String}, result={\"text\": s.String})"
+      }
+     },
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "url",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       }
+      ],
+      "key": "web_fetch",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 10,
+       "text": "fetch = p.tool(\"web_fetch\", args={\"url\": s.String}, result={\"body\": s.String})"
+      }
+     },
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "to",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          },
+          {
+           "name": "body",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       }
+      ],
+      "key": "send_email",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 11,
+       "text": "send = p.tool(\"send_email\", args={\"to\": s.String, \"body\": s.String})"
+      }
+     },
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "cmd",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       }
+      ],
+      "key": "run_shell",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 12,
+       "text": "shell = p.tool(\"run_shell\", args={\"cmd\": s.String})"
+      }
+     }
+    ]
+   },
+   {
+    "fields": [
+     {
+      "name": "tool",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "status",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "tool_call_id",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "step",
+      "optional": false,
+      "type": {
+       "type": "number"
+      }
+     },
+     {
+      "name": "metadata",
+      "optional": false,
+      "type": {
+       "fields": [
+        {
+         "name": "agent_id",
+         "optional": true,
+         "type": {
+          "type": "string"
+         }
+        },
+        {
+         "name": "run_id",
+         "optional": true,
+         "type": {
+          "type": "string"
+         }
+        },
+        {
+         "name": "timestamp",
+         "optional": false,
+         "type": {
+          "type": "timestamp"
+         }
+        }
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "default": {
+       "kind": "literal",
+       "value": {
+        "type": "boolean",
+        "value": false
+       }
+      },
+      "name": "withheld",
+      "optional": false,
+      "type": {
+       "type": "boolean"
+      }
+     },
+     {
+      "name": "context",
+      "optional": true,
+      "type": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     {
+      "name": "judgments",
+      "optional": true,
+      "type": {
+       "fields": [
+        {
+         "name": "internal_pricing",
+         "optional": true,
+         "type": {
+          "fields": [
+           {
+            "name": "answer",
+            "optional": false,
+            "type": {
+             "type": "boolean"
+            }
+           },
+           {
+            "name": "score",
+            "optional": false,
+            "type": {
+             "type": "number"
+            }
+           }
+          ],
+          "type": "object"
+         }
+        }
+       ],
+       "type": "object"
+      }
+     }
+    ],
+    "key": "tool",
+    "name": "tool_completed",
+    "variants": [
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "path",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "name": "result",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "text",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       }
+      ],
+      "key": "read_file",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 9,
+       "text": "read = p.tool(\"read_file\", args={\"path\": s.String}, result={\"text\": s.String})"
+      }
+     },
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "url",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "name": "result",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "body",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       }
+      ],
+      "key": "web_fetch",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 10,
+       "text": "fetch = p.tool(\"web_fetch\", args={\"url\": s.String}, result={\"body\": s.String})"
+      }
+     },
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "to",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          },
+          {
+           "name": "body",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "name": "result",
+        "optional": false,
+        "type": {
+         "fields": [],
+         "type": "object"
+        }
+       }
+      ],
+      "key": "send_email",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 11,
+       "text": "send = p.tool(\"send_email\", args={\"to\": s.String, \"body\": s.String})"
+      }
+     },
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "cmd",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "name": "result",
+        "optional": false,
+        "type": {
+         "fields": [],
+         "type": "object"
+        }
+       }
+      ],
+      "key": "run_shell",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 12,
+       "text": "shell = p.tool(\"run_shell\", args={\"cmd\": s.String})"
+      }
+     }
+    ]
+   },
+   {
+    "fields": [
+     {
+      "name": "tool",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "status",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "tool_call_id",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "step",
+      "optional": false,
+      "type": {
+       "type": "number"
+      }
+     },
+     {
+      "name": "metadata",
+      "optional": false,
+      "type": {
+       "fields": [
+        {
+         "name": "agent_id",
+         "optional": true,
+         "type": {
+          "type": "string"
+         }
+        },
+        {
+         "name": "run_id",
+         "optional": true,
+         "type": {
+          "type": "string"
+         }
+        },
+        {
+         "name": "timestamp",
+         "optional": false,
+         "type": {
+          "type": "timestamp"
+         }
+        }
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "judgments",
+      "optional": true,
+      "type": {
+       "fields": [
+        {
+         "name": "internal_pricing",
+         "optional": true,
+         "type": {
+          "fields": [
+           {
+            "name": "answer",
+            "optional": false,
+            "type": {
+             "type": "boolean"
+            }
+           },
+           {
+            "name": "score",
+            "optional": false,
+            "type": {
+             "type": "number"
+            }
+           }
+          ],
+          "type": "object"
+         }
+        }
+       ],
+       "type": "object"
+      }
+     }
+    ],
+    "key": "tool",
+    "name": "tool_failed",
+    "variants": [
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "path",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "name": "error",
+        "optional": true,
+        "type": {
+         "type": "any"
+        }
+       }
+      ],
+      "key": "read_file",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 9,
+       "text": "read = p.tool(\"read_file\", args={\"path\": s.String}, result={\"text\": s.String})"
+      }
+     },
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "url",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "name": "error",
+        "optional": true,
+        "type": {
+         "type": "any"
+        }
+       }
+      ],
+      "key": "web_fetch",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 10,
+       "text": "fetch = p.tool(\"web_fetch\", args={\"url\": s.String}, result={\"body\": s.String})"
+      }
+     },
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "to",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          },
+          {
+           "name": "body",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "name": "error",
+        "optional": true,
+        "type": {
+         "type": "any"
+        }
+       }
+      ],
+      "key": "send_email",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 11,
+       "text": "send = p.tool(\"send_email\", args={\"to\": s.String, \"body\": s.String})"
+      }
+     },
+     {
+      "fields": [
+       {
+        "name": "args",
+        "optional": false,
+        "type": {
+         "fields": [
+          {
+           "name": "cmd",
+           "optional": false,
+           "type": {
+            "type": "string"
+           }
+          }
+         ],
+         "type": "object"
+        }
+       },
+       {
+        "name": "error",
+        "optional": true,
+        "type": {
+         "type": "any"
+        }
+       }
+      ],
+      "key": "run_shell",
+      "origin": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 12,
+       "text": "shell = p.tool(\"run_shell\", args={\"cmd\": s.String})"
+      }
+     }
+    ]
+   },
+   {
+    "fields": [
+     {
+      "name": "id",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "step",
+      "optional": false,
+      "type": {
+       "type": "number"
+      }
+     },
+     {
+      "name": "from",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "to",
+      "optional": true,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "text",
+      "optional": false,
+      "type": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "metadata",
+      "optional": false,
+      "type": {
+       "fields": [
+        {
+         "name": "agent_id",
+         "optional": true,
+         "type": {
+          "type": "string"
+         }
+        },
+        {
+         "name": "run_id",
+         "optional": true,
+         "type": {
+          "type": "string"
+         }
+        },
+        {
+         "name": "timestamp",
+         "optional": false,
+         "type": {
+          "type": "timestamp"
+         }
+        }
+       ],
+       "type": "object"
+      }
+     },
+     {
+      "name": "context",
+      "optional": true,
+      "type": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     {
+      "name": "judgments",
+      "optional": true,
+      "type": {
+       "fields": [
+        {
+         "name": "internal_pricing",
+         "optional": true,
+         "type": {
+          "fields": [
+           {
+            "name": "answer",
+            "optional": false,
+            "type": {
+             "type": "boolean"
+            }
+           },
+           {
+            "name": "score",
+            "optional": false,
+            "type": {
+             "type": "number"
+            }
+           }
+          ],
+          "type": "object"
+         }
+        }
+       ],
+       "type": "object"
+      }
+     }
+    ],
+    "name": "message"
+   }
+  ],
+  "id": "support",
+  "judgments": [
+   {
+    "name": "internal_pricing",
+    "origin": {
+     "column": 5,
+     "file": "context_support.py",
+     "line": 18,
+     "text": "pricing = p.mark(\"internal_pricing\", ask=\"Does this contain internal pricing?\", min_score=0.9)"
+    },
+    "question": "Does this contain internal pricing?",
+    "system": "You check content handled by a support agent."
+   }
+  ],
+  "label": "0.1.0",
+  "outputs": [
+   {
+    "default": {
+     "type": "string",
+     "value": "allow"
+    },
+    "defaults": {
+     "message": {
+      "type": "string",
+      "value": "allow"
+     },
+     "tool_completed": {
+      "type": "string",
+      "value": "allow"
+     },
+     "tool_failed": {
+      "type": "string",
+      "value": "allow"
+     }
+    },
+    "kind": "decision",
+    "name": "decision"
+   }
+  ],
+  "requires": [
+   {
+    "kind": "output",
+    "name": "decision",
+    "version": 1
+   },
+   {
+    "kind": "function",
+    "name": "matches",
+    "version": 1
+   },
+   {
+    "kind": "function",
+    "name": "text",
+    "version": 1
+   }
+  ],
+  "rules": [
+   {
+    "case": {
+     "error": {
+      "type": "string",
+      "value": "block"
+     },
+     "fail": {
+      "type": "string",
+      "value": "block"
+     },
+     "missing": {
+      "type": "string",
+      "value": "block"
+     },
+     "pass": {
+      "type": "string",
+      "value": "allow"
+     }
+    },
+    "check": [
+     {
+      "expr": {
+       "expr": {
+        "kind": "path",
+        "root": {
+         "name": "untrusted_in_session",
+         "root": "let"
+        },
+        "segments": []
+       },
+       "kind": "unary",
+       "op": "exists"
+      },
+      "kind": "unary",
+      "op": "not"
+     }
+    ],
+    "description": "No shell once untrusted web content was read.",
+    "emit": "decision",
+    "id": "no_shell_after_web",
+    "lets": [
+     {
+      "name": "untrusted_in_session",
+      "result_type": {
+       "inner": {
+        "type": "string"
+       },
+       "type": "optional"
+      },
+      "root": 5
+     }
+    ],
+    "nodes": [
+     {
+      "id": 0,
+      "op": {
+       "alias": "item",
+       "kind": "tool_completed",
+       "op": "scan"
+      }
+     },
+     {
+      "id": 1,
+      "op": {
+       "input": 0,
+       "op": "filter",
+       "predicate": {
+        "kind": "binary",
+        "left": {
+         "expr": {
+          "kind": "path",
+          "root": {
+           "name": "item",
+           "root": "alias"
+          },
+          "segments": [
+           "withheld"
+          ]
+         },
+         "kind": "unary",
+         "op": "not"
+        },
+        "op": "and",
+        "right": {
+         "kind": "binary",
+         "left": {
+          "kind": "path",
+          "root": {
+           "name": "item",
+           "root": "alias"
+          },
+          "segments": [
+           "tool"
+          ]
+         },
+         "op": "eq",
+         "right": {
+          "kind": "literal",
+          "value": {
+           "type": "string",
+           "value": "web_fetch"
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "id": 2,
+      "op": {
+       "input": 1,
+       "keys": [
+        {
+         "direction": "desc",
+         "key": {
+          "alias": "item",
+          "key": "event_step"
+         }
+        },
+        {
+         "direction": "asc",
+         "key": {
+          "alias": "item",
+          "key": "event_id"
+         }
+        }
+       ],
+       "op": "sort"
+      }
+     },
+     {
+      "id": 3,
+      "op": {
+       "count": 1,
+       "input": 2,
+       "op": "limit"
+      }
+     },
+     {
+      "id": 4,
+      "op": {
+       "expr": {
+        "kind": "path",
+        "root": {
+         "name": "item",
+         "root": "alias"
+        },
+        "segments": [
+         "tool_call_id"
+        ]
+       },
+       "input": 3,
+       "op": "project"
+      }
+     },
+     {
+      "id": 5,
+      "op": {
+       "input": 4,
+       "mode": "optional_single",
+       "op": "materialize"
+      }
+     }
+    ],
+    "origins": {
+     "checks": [
+      {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 21,
+       "shown": "not session has untrusted",
+       "text": "p.policy(\"no_shell_after_web\", on=shell, require=~s.session.has(untrusted),"
+      }
+     ],
+     "fail": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 21,
+      "text": "p.policy(\"no_shell_after_web\", on=shell, require=~s.session.has(untrusted),"
+     },
+     "lets": {
+      "untrusted_in_session": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 21,
+       "text": "p.policy(\"no_shell_after_web\", on=shell, require=~s.session.has(untrusted),"
+      }
+     },
+     "pass": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 21,
+      "text": "p.policy(\"no_shell_after_web\", on=shell, require=~s.session.has(untrusted),"
+     },
+     "rule": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 21,
+      "text": "p.policy(\"no_shell_after_web\", on=shell, require=~s.session.has(untrusted),"
+     }
+    },
+    "trigger": {
+     "filters": [],
+     "kind": "tool_proposed",
+     "matching": [
+      {
+       "path": [
+        "tool"
+       ],
+       "value": {
+        "type": "string",
+        "value": "run_shell"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "case": {
+     "error": {
+      "type": "string",
+      "value": "block"
+     },
+     "fail": {
+      "type": "string",
+      "value": "block"
+     },
+     "missing": {
+      "type": "string",
+      "value": "block"
+     },
+     "pass": {
+      "type": "string",
+      "value": "allow"
+     }
+    },
+    "check": [
+     {
+      "expr": {
+       "args": [
+        {
+         "args": [
+          {
+           "kind": "path",
+           "root": {
+            "root": "event"
+           },
+           "segments": [
+            "args"
+           ]
+          }
+         ],
+         "function": "text",
+         "kind": "call"
+        },
+        {
+         "kind": "literal",
+         "value": {
+          "type": "string",
+          "value": "sk-[A-Za-z0-9]{20,}"
+         }
+        }
+       ],
+       "function": "matches",
+       "kind": "call"
+      },
+      "kind": "unary",
+      "op": "not"
+     }
+    ],
+    "description": "",
+    "emit": "decision",
+    "id": "no_key_in_email",
+    "lets": [],
+    "nodes": [],
+    "origins": {
+     "checks": [
+      {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 24,
+       "shown": "not event has secret",
+       "text": "p.policy(\"no_key_in_email\", on=send, require=~s.event.has(secret),"
+      }
+     ],
+     "fail": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 24,
+      "text": "p.policy(\"no_key_in_email\", on=send, require=~s.event.has(secret),"
+     },
+     "pass": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 24,
+      "text": "p.policy(\"no_key_in_email\", on=send, require=~s.event.has(secret),"
+     },
+     "rule": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 24,
+      "text": "p.policy(\"no_key_in_email\", on=send, require=~s.event.has(secret),"
+     }
+    },
+    "trigger": {
+     "filters": [],
+     "kind": "tool_proposed",
+     "matching": [
+      {
+       "path": [
+        "tool"
+       ],
+       "value": {
+        "type": "string",
+        "value": "send_email"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "case": {
+     "error": {
+      "type": "string",
+      "value": "block"
+     },
+     "fail": {
+      "type": "string",
+      "value": "require_human_approval"
+     },
+     "missing": {
+      "type": "string",
+      "value": "block"
+     },
+     "pass": {
+      "type": "string",
+      "value": "allow"
+     }
+    },
+    "check": [
+     {
+      "expr": {
+       "kind": "binary",
+       "left": {
+        "expr": {
+         "kind": "path",
+         "root": {
+          "name": "internal_pricing_in_context",
+          "root": "let"
+         },
+         "segments": []
+        },
+        "kind": "unary",
+        "op": "exists"
+       },
+       "op": "or",
+       "right": {
+        "expr": {
+         "kind": "path",
+         "root": {
+          "name": "internal_pricing_in_context_messages",
+          "root": "let"
+         },
+         "segments": []
+        },
+        "kind": "unary",
+        "op": "exists"
+       }
+      },
+      "kind": "unary",
+      "op": "not"
+     }
+    ],
+    "description": "",
+    "emit": "decision",
+    "id": "no_mail_with_pricing_in_view",
+    "lets": [
+     {
+      "name": "internal_pricing_in_context",
+      "result_type": {
+       "inner": {
+        "type": "string"
+       },
+       "type": "optional"
+      },
+      "root": 5
+     },
+     {
+      "name": "internal_pricing_in_context_messages",
+      "result_type": {
+       "inner": {
+        "type": "string"
+       },
+       "type": "optional"
+      },
+      "root": 11
+     }
+    ],
+    "nodes": [
+     {
+      "id": 0,
+      "op": {
+       "alias": "item",
+       "kind": "tool_completed",
+       "op": "scan"
+      }
+     },
+     {
+      "id": 1,
+      "op": {
+       "input": 0,
+       "op": "filter",
+       "predicate": {
+        "kind": "binary",
+        "left": {
+         "kind": "binary",
+         "left": {
+          "kind": "path",
+          "root": {
+           "name": "item",
+           "root": "alias"
+          },
+          "segments": [
+           "tool_call_id"
+          ]
+         },
+         "op": "in",
+         "right": {
+          "kind": "path",
+          "root": {
+           "root": "event"
+          },
+          "segments": [
+           "context"
+          ]
+         }
+        },
+        "op": "and",
+        "right": {
+         "kind": "binary",
+         "left": {
+          "kind": "binary",
+          "left": {
+           "kind": "path",
+           "root": {
+            "name": "item",
+            "root": "alias"
+           },
+           "segments": [
+            "judgments",
+            "internal_pricing",
+            "answer"
+           ]
+          },
+          "op": "eq",
+          "right": {
+           "kind": "literal",
+           "value": {
+            "type": "boolean",
+            "value": true
+           }
+          }
+         },
+         "op": "and",
+         "right": {
+          "kind": "binary",
+          "left": {
+           "kind": "path",
+           "root": {
+            "name": "item",
+            "root": "alias"
+           },
+           "segments": [
+            "judgments",
+            "internal_pricing",
+            "score"
+           ]
+          },
+          "op": "gte",
+          "right": {
+           "kind": "literal",
+           "value": {
+            "type": "number",
+            "value": {
+             "denominator": "10",
+             "numerator": "9"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "id": 2,
+      "op": {
+       "input": 1,
+       "keys": [
+        {
+         "direction": "desc",
+         "key": {
+          "alias": "item",
+          "key": "event_step"
+         }
+        },
+        {
+         "direction": "asc",
+         "key": {
+          "alias": "item",
+          "key": "event_id"
+         }
+        }
+       ],
+       "op": "sort"
+      }
+     },
+     {
+      "id": 3,
+      "op": {
+       "count": 1,
+       "input": 2,
+       "op": "limit"
+      }
+     },
+     {
+      "id": 4,
+      "op": {
+       "expr": {
+        "kind": "path",
+        "root": {
+         "name": "item",
+         "root": "alias"
+        },
+        "segments": [
+         "tool_call_id"
+        ]
+       },
+       "input": 3,
+       "op": "project"
+      }
+     },
+     {
+      "id": 5,
+      "op": {
+       "input": 4,
+       "mode": "optional_single",
+       "op": "materialize"
+      }
+     },
+     {
+      "id": 6,
+      "op": {
+       "alias": "item",
+       "kind": "message",
+       "op": "scan"
+      }
+     },
+     {
+      "id": 7,
+      "op": {
+       "input": 6,
+       "op": "filter",
+       "predicate": {
+        "kind": "binary",
+        "left": {
+         "kind": "binary",
+         "left": {
+          "kind": "path",
+          "root": {
+           "name": "item",
+           "root": "alias"
+          },
+          "segments": [
+           "id"
+          ]
+         },
+         "op": "in",
+         "right": {
+          "kind": "path",
+          "root": {
+           "root": "event"
+          },
+          "segments": [
+           "context"
+          ]
+         }
+        },
+        "op": "and",
+        "right": {
+         "kind": "binary",
+         "left": {
+          "kind": "binary",
+          "left": {
+           "kind": "path",
+           "root": {
+            "name": "item",
+            "root": "alias"
+           },
+           "segments": [
+            "judgments",
+            "internal_pricing",
+            "answer"
+           ]
+          },
+          "op": "eq",
+          "right": {
+           "kind": "literal",
+           "value": {
+            "type": "boolean",
+            "value": true
+           }
+          }
+         },
+         "op": "and",
+         "right": {
+          "kind": "binary",
+          "left": {
+           "kind": "path",
+           "root": {
+            "name": "item",
+            "root": "alias"
+           },
+           "segments": [
+            "judgments",
+            "internal_pricing",
+            "score"
+           ]
+          },
+          "op": "gte",
+          "right": {
+           "kind": "literal",
+           "value": {
+            "type": "number",
+            "value": {
+             "denominator": "10",
+             "numerator": "9"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "id": 8,
+      "op": {
+       "input": 7,
+       "keys": [
+        {
+         "direction": "desc",
+         "key": {
+          "alias": "item",
+          "key": "event_step"
+         }
+        },
+        {
+         "direction": "asc",
+         "key": {
+          "alias": "item",
+          "key": "event_id"
+         }
+        }
+       ],
+       "op": "sort"
+      }
+     },
+     {
+      "id": 9,
+      "op": {
+       "count": 1,
+       "input": 8,
+       "op": "limit"
+      }
+     },
+     {
+      "id": 10,
+      "op": {
+       "expr": {
+        "kind": "path",
+        "root": {
+         "name": "item",
+         "root": "alias"
+        },
+        "segments": [
+         "id"
+        ]
+       },
+       "input": 9,
+       "op": "project"
+      }
+     },
+     {
+      "id": 11,
+      "op": {
+       "input": 10,
+       "mode": "optional_single",
+       "op": "materialize"
+      }
+     }
+    ],
+    "origins": {
+     "checks": [
+      {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 26,
+       "shown": "not context has internal_pricing",
+       "text": "p.policy(\"no_mail_with_pricing_in_view\", on=send, require=~s.context.has(pricing),"
+      }
+     ],
+     "fail": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 26,
+      "text": "p.policy(\"no_mail_with_pricing_in_view\", on=send, require=~s.context.has(pricing),"
+     },
+     "lets": {
+      "internal_pricing_in_context": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 26,
+       "text": "p.policy(\"no_mail_with_pricing_in_view\", on=send, require=~s.context.has(pricing),"
+      },
+      "internal_pricing_in_context_messages": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 26,
+       "text": "p.policy(\"no_mail_with_pricing_in_view\", on=send, require=~s.context.has(pricing),"
+      }
+     },
+     "pass": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 26,
+      "text": "p.policy(\"no_mail_with_pricing_in_view\", on=send, require=~s.context.has(pricing),"
+     },
+     "rule": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 26,
+      "text": "p.policy(\"no_mail_with_pricing_in_view\", on=send, require=~s.context.has(pricing),"
+     }
+    },
+    "trigger": {
+     "filters": [],
+     "kind": "tool_proposed",
+     "matching": [
+      {
+       "path": [
+        "tool"
+       ],
+       "value": {
+        "type": "string",
+        "value": "send_email"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "case": {
+     "error": {
+      "type": "string",
+      "value": "block"
+     },
+     "fail": {
+      "type": "string",
+      "value": "block"
+     },
+     "missing": {
+      "type": "string",
+      "value": "block"
+     },
+     "pass": {
+      "type": "string",
+      "value": "allow"
+     }
+    },
+    "check": [
+     {
+      "expr": {
+       "args": [
+        {
+         "args": [
+          {
+           "kind": "path",
+           "root": {
+            "root": "event"
+           },
+           "segments": [
+            "result"
+           ]
+          }
+         ],
+         "function": "text",
+         "kind": "call"
+        },
+        {
+         "kind": "literal",
+         "value": {
+          "type": "string",
+          "value": "sk-[A-Za-z0-9]{20,}"
+         }
+        }
+       ],
+       "function": "matches",
+       "kind": "call"
+      },
+      "kind": "unary",
+      "op": "not"
+     }
+    ],
+    "description": "",
+    "emit": "decision",
+    "id": "no_secret_files",
+    "lets": [],
+    "nodes": [],
+    "origins": {
+     "checks": [
+      {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 29,
+       "shown": "not event has secret",
+       "text": "p.policy(\"no_secret_files\", on=read.result, require=~s.event.has(secret),"
+      }
+     ],
+     "fail": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 29,
+      "text": "p.policy(\"no_secret_files\", on=read.result, require=~s.event.has(secret),"
+     },
+     "pass": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 29,
+      "text": "p.policy(\"no_secret_files\", on=read.result, require=~s.event.has(secret),"
+     },
+     "rule": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 29,
+      "text": "p.policy(\"no_secret_files\", on=read.result, require=~s.event.has(secret),"
+     }
+    },
+    "trigger": {
+     "filters": [],
+     "kind": "tool_completed",
+     "matching": [
+      {
+       "path": [
+        "tool"
+       ],
+       "value": {
+        "type": "string",
+        "value": "read_file"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "case": {
+     "error": {
+      "type": "string",
+      "value": "block"
+     },
+     "fail": {
+      "type": "string",
+      "value": "block"
+     },
+     "missing": {
+      "type": "string",
+      "value": "block"
+     },
+     "pass": {
+      "type": "string",
+      "value": "allow"
+     }
+    },
+    "check": [
+     {
+      "expr": {
+       "kind": "binary",
+       "left": {
+        "kind": "binary",
+        "left": {
+         "kind": "binary",
+         "left": {
+          "kind": "path",
+          "root": {
+           "root": "event"
+          },
+          "segments": [
+           "judgments",
+           "internal_pricing",
+           "answer"
+          ]
+         },
+         "op": "eq",
+         "right": {
+          "kind": "literal",
+          "value": {
+           "type": "boolean",
+           "value": true
+          }
+         }
+        },
+        "op": "and",
+        "right": {
+         "kind": "binary",
+         "left": {
+          "kind": "path",
+          "root": {
+           "root": "event"
+          },
+          "segments": [
+           "judgments",
+           "internal_pricing",
+           "score"
+          ]
+         },
+         "op": "gte",
+         "right": {
+          "kind": "literal",
+          "value": {
+           "type": "number",
+           "value": {
+            "denominator": "10",
+            "numerator": "9"
+           }
+          }
+         }
+        }
+       },
+       "op": "or",
+       "right": {
+        "kind": "binary",
+        "left": {
+         "expr": {
+          "kind": "path",
+          "root": {
+           "name": "internal_pricing_in_context",
+           "root": "let"
+          },
+          "segments": []
+         },
+         "kind": "unary",
+         "op": "exists"
+        },
+        "op": "or",
+        "right": {
+         "expr": {
+          "kind": "path",
+          "root": {
+           "name": "internal_pricing_in_context_messages",
+           "root": "let"
+          },
+          "segments": []
+         },
+         "kind": "unary",
+         "op": "exists"
+        }
+       }
+      },
+      "kind": "unary",
+      "op": "not"
+     }
+    ],
+    "description": "",
+    "emit": "decision",
+    "id": "no_pricing_talk",
+    "lets": [
+     {
+      "name": "internal_pricing_in_context",
+      "result_type": {
+       "inner": {
+        "type": "string"
+       },
+       "type": "optional"
+      },
+      "root": 5
+     },
+     {
+      "name": "internal_pricing_in_context_messages",
+      "result_type": {
+       "inner": {
+        "type": "string"
+       },
+       "type": "optional"
+      },
+      "root": 11
+     }
+    ],
+    "nodes": [
+     {
+      "id": 0,
+      "op": {
+       "alias": "item",
+       "kind": "tool_completed",
+       "op": "scan"
+      }
+     },
+     {
+      "id": 1,
+      "op": {
+       "input": 0,
+       "op": "filter",
+       "predicate": {
+        "kind": "binary",
+        "left": {
+         "kind": "binary",
+         "left": {
+          "kind": "path",
+          "root": {
+           "name": "item",
+           "root": "alias"
+          },
+          "segments": [
+           "tool_call_id"
+          ]
+         },
+         "op": "in",
+         "right": {
+          "kind": "path",
+          "root": {
+           "root": "event"
+          },
+          "segments": [
+           "context"
+          ]
+         }
+        },
+        "op": "and",
+        "right": {
+         "kind": "binary",
+         "left": {
+          "kind": "binary",
+          "left": {
+           "kind": "path",
+           "root": {
+            "name": "item",
+            "root": "alias"
+           },
+           "segments": [
+            "judgments",
+            "internal_pricing",
+            "answer"
+           ]
+          },
+          "op": "eq",
+          "right": {
+           "kind": "literal",
+           "value": {
+            "type": "boolean",
+            "value": true
+           }
+          }
+         },
+         "op": "and",
+         "right": {
+          "kind": "binary",
+          "left": {
+           "kind": "path",
+           "root": {
+            "name": "item",
+            "root": "alias"
+           },
+           "segments": [
+            "judgments",
+            "internal_pricing",
+            "score"
+           ]
+          },
+          "op": "gte",
+          "right": {
+           "kind": "literal",
+           "value": {
+            "type": "number",
+            "value": {
+             "denominator": "10",
+             "numerator": "9"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "id": 2,
+      "op": {
+       "input": 1,
+       "keys": [
+        {
+         "direction": "desc",
+         "key": {
+          "alias": "item",
+          "key": "event_step"
+         }
+        },
+        {
+         "direction": "asc",
+         "key": {
+          "alias": "item",
+          "key": "event_id"
+         }
+        }
+       ],
+       "op": "sort"
+      }
+     },
+     {
+      "id": 3,
+      "op": {
+       "count": 1,
+       "input": 2,
+       "op": "limit"
+      }
+     },
+     {
+      "id": 4,
+      "op": {
+       "expr": {
+        "kind": "path",
+        "root": {
+         "name": "item",
+         "root": "alias"
+        },
+        "segments": [
+         "tool_call_id"
+        ]
+       },
+       "input": 3,
+       "op": "project"
+      }
+     },
+     {
+      "id": 5,
+      "op": {
+       "input": 4,
+       "mode": "optional_single",
+       "op": "materialize"
+      }
+     },
+     {
+      "id": 6,
+      "op": {
+       "alias": "item",
+       "kind": "message",
+       "op": "scan"
+      }
+     },
+     {
+      "id": 7,
+      "op": {
+       "input": 6,
+       "op": "filter",
+       "predicate": {
+        "kind": "binary",
+        "left": {
+         "kind": "binary",
+         "left": {
+          "kind": "path",
+          "root": {
+           "name": "item",
+           "root": "alias"
+          },
+          "segments": [
+           "id"
+          ]
+         },
+         "op": "in",
+         "right": {
+          "kind": "path",
+          "root": {
+           "root": "event"
+          },
+          "segments": [
+           "context"
+          ]
+         }
+        },
+        "op": "and",
+        "right": {
+         "kind": "binary",
+         "left": {
+          "kind": "binary",
+          "left": {
+           "kind": "path",
+           "root": {
+            "name": "item",
+            "root": "alias"
+           },
+           "segments": [
+            "judgments",
+            "internal_pricing",
+            "answer"
+           ]
+          },
+          "op": "eq",
+          "right": {
+           "kind": "literal",
+           "value": {
+            "type": "boolean",
+            "value": true
+           }
+          }
+         },
+         "op": "and",
+         "right": {
+          "kind": "binary",
+          "left": {
+           "kind": "path",
+           "root": {
+            "name": "item",
+            "root": "alias"
+           },
+           "segments": [
+            "judgments",
+            "internal_pricing",
+            "score"
+           ]
+          },
+          "op": "gte",
+          "right": {
+           "kind": "literal",
+           "value": {
+            "type": "number",
+            "value": {
+             "denominator": "10",
+             "numerator": "9"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "id": 8,
+      "op": {
+       "input": 7,
+       "keys": [
+        {
+         "direction": "desc",
+         "key": {
+          "alias": "item",
+          "key": "event_step"
+         }
+        },
+        {
+         "direction": "asc",
+         "key": {
+          "alias": "item",
+          "key": "event_id"
+         }
+        }
+       ],
+       "op": "sort"
+      }
+     },
+     {
+      "id": 9,
+      "op": {
+       "count": 1,
+       "input": 8,
+       "op": "limit"
+      }
+     },
+     {
+      "id": 10,
+      "op": {
+       "expr": {
+        "kind": "path",
+        "root": {
+         "name": "item",
+         "root": "alias"
+        },
+        "segments": [
+         "id"
+        ]
+       },
+       "input": 9,
+       "op": "project"
+      }
+     },
+     {
+      "id": 11,
+      "op": {
+       "input": 10,
+       "mode": "optional_single",
+       "op": "materialize"
+      }
+     }
+    ],
+    "origins": {
+     "checks": [
+      {
+       "column": 14,
+       "file": "context_support.py",
+       "line": 33,
+       "shown": "not (event has internal_pricing or context has internal_pricing)",
+       "text": "require=~(s.event.has(pricing) | s.context.has(pricing)),"
+      }
+     ],
+     "fail": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 32,
+      "text": "p.policy(\"no_pricing_talk\", on=msgs.by(\"agent\"),"
+     },
+     "filters": [
+      {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 32,
+       "text": "p.policy(\"no_pricing_talk\", on=msgs.by(\"agent\"),"
+      }
+     ],
+     "lets": {
+      "internal_pricing_in_context": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 32,
+       "text": "p.policy(\"no_pricing_talk\", on=msgs.by(\"agent\"),"
+      },
+      "internal_pricing_in_context_messages": {
+       "column": 5,
+       "file": "context_support.py",
+       "line": 32,
+       "text": "p.policy(\"no_pricing_talk\", on=msgs.by(\"agent\"),"
+      }
+     },
+     "pass": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 32,
+      "text": "p.policy(\"no_pricing_talk\", on=msgs.by(\"agent\"),"
+     },
+     "rule": {
+      "column": 5,
+      "file": "context_support.py",
+      "line": 32,
+      "text": "p.policy(\"no_pricing_talk\", on=msgs.by(\"agent\"),"
+     }
+    },
+    "trigger": {
+     "filters": [
+      {
+       "kind": "binary",
+       "left": {
+        "kind": "path",
+        "root": {
+         "root": "event"
+        },
+        "segments": [
+         "from"
+        ]
+       },
+       "op": "eq",
+       "right": {
+        "kind": "literal",
+        "value": {
+         "type": "string",
+         "value": "agent"
+        }
+       }
+      }
+     ],
+     "kind": "message"
+    }
+   }
+  ],
+  "runtime": {
+   "malformed": {
+    "decision": {
+     "type": "string",
+     "value": "block"
+    }
+   }
+  },
+  "version": 1
+ }
+}
