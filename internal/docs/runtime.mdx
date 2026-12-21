@@ -9,6 +9,9 @@ The runtime loads a compiled program and decides events against each
 session's history: proposed tool calls, and for programs with
 [context policies](/docs/context-policies), returned results and messages. It lives in `sensys-engine/src/runtime/`.
 
+This runtime takes whole events. The [runtime core](/docs/runtime-core) sits
+on top of it and builds them: steps, context, the decision model's answers.
+
 A decision is defined by the reference evaluator (see
 [Core IR](/docs/core-ir#semantics)). The runtime adds the session: it keeps
 the history, so a caller only sends the new event.

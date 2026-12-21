@@ -24,6 +24,7 @@
               "docs/python-sdk",
               "docs/context-policies",
               "docs/runtime",
+              "docs/runtime-core",
               "docs/testing/strategy",
               "docs/testing/mutation-testing",
               "docs/ai-agents"

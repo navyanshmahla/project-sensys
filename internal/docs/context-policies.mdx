@@ -165,8 +165,10 @@ BLOCK by no_pricing_talk: `item.judgments.internal_pricing.answer` is missing on
 ## The contract with a model
 
 The engine runs no model. A mark with `ask=` is a question for a model that
-someone else hosts: a gateway, a sidecar, a batch job. The engine only reads
-the stored answer.
+someone else calls. The engine only reads the stored answer. The
+[runtime core](/docs/runtime-core) is that someone: it asks a decision model
+and writes the answers for you. What follows is the contract it implements,
+for anyone who feeds the engine directly.
 
 `compiled.judgments` lists every question and the events it must be answered
 on:
@@ -240,7 +242,8 @@ each decision. See [the DBSP backend](/docs/runtime#the-dbsp-backend).
 
 ## Not built
 
-- The model, and the gateway that calls it and builds `context`.
+- A proxy or gateway. The [runtime core](/docs/runtime-core) calls the
+  model and tracks the context, but something still has to feed it.
 - Redacting part of a result. A result is allowed or withheld whole.
 - Marks that follow data through files, hand-offs to other agents, or
   across sessions.

@@ -244,6 +244,9 @@ report["rules"][0]["fail"]        # it is also a dict
 
 - `decision.reason` says why in words, and `decision.reasons` is the same as
   data. See [Reasons](/docs/context-policies#reasons).
+- `compiled.guard(...)` is one level up: it builds the events, asks the
+  decision model and tracks the context. See
+  [Runtime core](/docs/runtime-core).
 - `decide` stores nothing. `append` adds a completed or failed call to the
   session's history, and raises `SensysError` if the event cannot follow it.
 - `compiled.session(id, env=)` is a shortcut for a runtime with one session.
