@@ -1,5 +1,6 @@
 //! `sensys._native`: the engine's JSON API (`sensys_engine::api`) and
-//! runtime (`sensys_engine::Runtime`) for the `sensys` Python package.
+//! runtime (`sensys_engine::Runtime`), and the runtime core
+//! (`sensys_runtime::Guard`), for the `sensys` Python package.
 //! Everything takes and returns JSON text; an engine error raises
 //! `SensysError` whose argument is the JSON error list.
 
@@ -140,6 +141,179 @@ impl Runtime {
     }
 }
 
+/// A Python callable as the decision model: `ask(state, questions_json)`
+/// returns `{"<name>": probability}` as JSON text, or raises.
+struct PyJudge(Py<PyAny>);
+
+impl sensys_runtime::Judge for PyJudge {
+    fn ask(&mut self, state: &str, questions: &[sensys_runtime::Question]) -> sensys_runtime::Answers {
+        let asked: Vec<serde_json::Value> = questions
+            .iter()
+            .map(|q| serde_json::json!({"name": q.name, "question": q.question, "system": q.system}))
+            .collect();
+        let asked = serde_json::Value::Array(asked).to_string();
+        let answered: Result<serde_json::Value, String> = Python::attach(|py| {
+            let text: String = self.0.call1(py, (state, asked)).and_then(|r| r.extract(py)).map_err(|e| e.to_string())?;
+            serde_json::from_str(&text).map_err(|e| e.to_string())
+        });
+        questions
+            .iter()
+            .map(|q| {
+                let answer = match &answered {
+                    Err(error) => Err(error.clone()),
+                    Ok(json) => json[&q.name].as_f64().ok_or_else(|| "the decision model gave no answer".to_string()),
+                };
+                (q.name.clone(), answer)
+            })
+            .collect()
+    }
+}
+
+/// The runtime core (`sensys_runtime::Guard`).
+#[pyclass(unsendable)]
+struct Guard(sensys_runtime::Guard);
+
+fn plain(error: impl ToString) -> PyErr {
+    SensysError::new_err(serde_json::json!([{ "message": error.to_string() }]).to_string())
+}
+
+#[pymethods]
+impl Guard {
+    /// `decisions` is a decisions API client as JSON (`{base_url, model,
+    /// path?, api_key?, retries?, timeout?, max_state_chars?}`); `judge` is
+    /// a callable instead (see `PyJudge`).
+    #[new]
+    #[pyo3(signature = (program, environment, backend, store=None, journal=None, decisions=None, judge=None))]
+    fn new(
+        program: &str,
+        environment: &str,
+        backend: &str,
+        store: Option<&str>,
+        journal: Option<&str>,
+        decisions: Option<&str>,
+        judge: Option<Py<PyAny>>,
+    ) -> PyResult<Self> {
+        let model: Option<Box<dyn sensys_runtime::Judge>> = match (decisions, judge) {
+            (Some(config), _) => {
+                let config: serde_json::Value = serde_json::from_str(config).map_err(plain)?;
+                let text = |key: &str| config[key].as_str();
+                let mut client = sensys_runtime::http::Decisions::new(
+                    text("base_url").ok_or_else(|| plain("the decision model needs a base_url"))?,
+                    text("model").ok_or_else(|| plain("the decision model needs a model"))?,
+                );
+                if let Some(path) = text("path") {
+                    client = client.path(path);
+                }
+                if let Some(key) = text("api_key") {
+                    client = client.api_key(key);
+                }
+                if let Some(retries) = config["retries"].as_u64() {
+                    client = client.retries(retries as u32);
+                }
+                if let Some(seconds) = config["timeout"].as_f64() {
+                    client = client.timeout(std::time::Duration::from_secs_f64(seconds.max(0.0)));
+                }
+                if let Some(chars) = config["max_state_chars"].as_u64() {
+                    client = client.max_state_chars(chars as usize);
+                }
+                Some(Box::new(client))
+            }
+            (None, Some(callable)) => Some(Box::new(PyJudge(callable))),
+            (None, None) => None,
+        };
+        let config = sensys_runtime::Config {
+            backend: backend.into(),
+            store: store.map(Into::into),
+            journal: journal.map(Into::into),
+            judge: model,
+            clock: None,
+        };
+        sensys_runtime::Guard::open(program, environment, config).map(Self).map_err(plain)
+    }
+
+    fn warnings(&self) -> String {
+        self.0.warnings()
+    }
+
+    /// One event in (`{call|result|failed|message: {...}}`, options as
+    /// JSON), one verdict out.
+    fn submit(&mut self, session: &str, input: &str, options: &str) -> PyResult<String> {
+        let input: serde_json::Value = serde_json::from_str(input).map_err(plain)?;
+        let options: serde_json::Value = serde_json::from_str(options).map_err(plain)?;
+        let text = |value: &serde_json::Value, key: &str| -> PyResult<String> {
+            value[key].as_str().map(String::from).ok_or_else(|| plain(format!("`{key}` must be a string")))
+        };
+        let optional = |value: &serde_json::Value, key: &str| value[key].as_str().map(String::from);
+        let input = if let Some(call) = input.get("call") {
+            sensys_runtime::Input::Call { id: text(call, "id")?, tool: text(call, "tool")?, args: call["args"].clone() }
+        } else if let Some(result) = input.get("result") {
+            sensys_runtime::Input::Result { id: text(result, "id")?, result: result["result"].clone() }
+        } else if let Some(failed) = input.get("failed") {
+            sensys_runtime::Input::Failed { id: text(failed, "id")?, error: failed["error"].clone() }
+        } else if let Some(message) = input.get("message") {
+            sensys_runtime::Input::Message {
+                id: optional(message, "id"),
+                from: text(message, "from")?,
+                to: optional(message, "to"),
+                text: text(message, "text")?,
+            }
+        } else {
+            return Err(plain("an input is a call, a result, a failed call or a message"));
+        };
+        let options = sensys_runtime::Options {
+            agent_id: optional(&options, "agent_id"),
+            context: options["context"]
+                .as_array()
+                .map(|ids| ids.iter().filter_map(|id| id.as_str().map(String::from)).collect()),
+            timestamp: options["timestamp"].as_u64(),
+        };
+        let verdict = self.0.submit(session, input, options).map_err(plain)?;
+        Ok(verdict.to_json().to_string())
+    }
+
+    fn context(&self, session: &str) -> Vec<String> {
+        self.0.context(session)
+    }
+
+    fn forget(&mut self, session: &str, ids: Vec<String>) {
+        self.0.forget(session, &ids);
+    }
+
+    fn close(&mut self, session: &str) {
+        self.0.close(session);
+    }
+
+    fn checkpoint(&mut self) -> PyResult<()> {
+        self.0.checkpoint().map_err(plain)
+    }
+}
+
+/// How many entries a journal has, after checking it is whole.
+#[pyfunction]
+fn journal_verify(path: &str) -> PyResult<usize> {
+    sensys_runtime::journal::verify(std::path::Path::new(path)).map_err(plain)
+}
+
+/// The hash of a journal's last entry.
+#[pyfunction]
+fn journal_head(path: &str) -> PyResult<String> {
+    sensys_runtime::journal::head(std::path::Path::new(path)).map_err(plain)
+}
+
+/// Decides a journal's events again with the engine alone:
+/// `{entries, decided, mismatches: [{seq, recorded, replayed}]}`.
+#[pyfunction]
+fn journal_replay(program: &str, environment: &str, backend: &str, path: &str) -> PyResult<String> {
+    let report = sensys_runtime::journal::replay(program, environment, backend, std::path::Path::new(path))
+        .map_err(|e| if e.trim_start().starts_with('[') { SensysError::new_err(e) } else { plain(e) })?;
+    let mismatches: Vec<serde_json::Value> = report
+        .mismatches
+        .iter()
+        .map(|m| serde_json::json!({"seq": m.seq, "recorded": m.recorded, "replayed": m.replayed}))
+        .collect();
+    Ok(serde_json::json!({"entries": report.entries, "decided": report.decided, "mismatches": mismatches}).to_string())
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SensysError", m.py().get_type::<SensysError>())?;
@@ -154,5 +328,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(strip_origins, m)?)?;
     m.add_function(wrap_pyfunction!(to_cbor, m)?)?;
     m.add_class::<Runtime>()?;
+    m.add_class::<Guard>()?;
+    m.add_function(wrap_pyfunction!(journal_verify, m)?)?;
+    m.add_function(wrap_pyfunction!(journal_head, m)?)?;
+    m.add_function(wrap_pyfunction!(journal_replay, m)?)?;
     Ok(())
 }

@@ -14,8 +14,9 @@ crate-type = ["cdylib"]
 pyo3 = { version = "0.30", features = ["abi3-py310", "extension-module"] }
 serde_json = "1"
 sensys-engine = { path = "../../sensys-engine" }
+sensys-runtime = { path = "../../sensys-runtime" }
 
 [features]
 # The incremental runtime backend (`backend="dbsp"`). Heavy to compile, so
 # it is off by default: `maturin develop --features dbsp`.
-dbsp = ["sensys-engine/dbsp"]
+dbsp = ["sensys-engine/dbsp", "sensys-runtime/dbsp"]

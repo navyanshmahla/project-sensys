@@ -324,6 +324,14 @@ class Compiled:
         `checkpoint()`, if it has one."""
         return Runtime(self, env, backend, store)
 
+    def guard(self, env: dict | None = None, model=None, backend: str = "reference", store=None, journal=None):
+        """Load the program behind a guard (see `sensys.guard`): it builds
+        the events from what happened, asks the decision model `model`,
+        tracks the model's context and applies each decision."""
+        from .guard import Guard
+
+        return Guard(self, env, model, backend, store, journal)
+
     def session(self, id: str = "", env: dict | None = None, backend: str = "reference") -> "Session":
         """One session on a new runtime: `compiled.runtime(env).session(id)`."""
         return self.runtime(env, backend).session(id)
