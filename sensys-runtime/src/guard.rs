@@ -80,9 +80,6 @@ pub struct Options {
     /// The agent this event belongs to, for programs that tell agents
     /// apart. A result takes its call's.
     pub agent_id: Option<String>,
-    /// The ids in the model's context for this decision, when the caller
-    /// knows better than the runtime's own list.
-    pub context: Option<Vec<String>>,
     /// When it happened, in nanoseconds. The clock's time when absent.
     pub timestamp: Option<u64>,
 }
@@ -115,7 +112,9 @@ struct Session {
     time: u64,
     /// Proposed calls whose result has not come back, by id.
     calls: BTreeMap<String, Call>,
-    /// The ids of what the model can see, oldest first.
+    /// The ids of what the model has been shown, oldest first. Nothing
+    /// leaves it: what entered the context counts as in it for as long as
+    /// the session lives.
     context: Vec<String>,
 }
 
@@ -383,7 +382,7 @@ impl Guard {
         if let Some(agent) = &agent_id {
             event.insert("agent_id".into(), json!(agent));
         }
-        let context = options.context.clone().unwrap_or_else(|| session.context.clone());
+        let context = session.context.clone();
         if declared(self, "context") {
             event.insert("context".into(), json!(context));
         }
@@ -489,18 +488,10 @@ impl Guard {
         Ok(verdict)
     }
 
-    /// The ids the runtime takes to be in the model's context, oldest
-    /// first.
+    /// The ids in the model's context, oldest first: every result that
+    /// was not withheld and every message that was delivered.
     pub fn context(&self, session: &str) -> Vec<String> {
         self.sessions.get(session).map(|s| s.context.clone()).unwrap_or_default()
-    }
-
-    /// These items are no longer in the model's context (compaction, a
-    /// trimmed window). They stay in the session's history.
-    pub fn forget(&mut self, session: &str, ids: &[String]) {
-        if let Some(session) = self.sessions.get_mut(session) {
-            session.context.retain(|id| !ids.contains(id));
-        }
     }
 
     /// Forgets a session: its history, its waiting calls and its context.

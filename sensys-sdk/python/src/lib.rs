@@ -262,9 +262,6 @@ impl Guard {
         };
         let options = sensys_runtime::Options {
             agent_id: optional(&options, "agent_id"),
-            context: options["context"]
-                .as_array()
-                .map(|ids| ids.iter().filter_map(|id| id.as_str().map(String::from)).collect()),
             timestamp: options["timestamp"].as_u64(),
         };
         let verdict = self.0.submit(session, input, options).map_err(plain)?;
@@ -273,10 +270,6 @@ impl Guard {
 
     fn context(&self, session: &str) -> Vec<String> {
         self.0.context(session)
-    }
-
-    fn forget(&mut self, session: &str, ids: Vec<String>) {
-        self.0.forget(session, &ids);
     }
 
     fn close(&mut self, session: &str) {

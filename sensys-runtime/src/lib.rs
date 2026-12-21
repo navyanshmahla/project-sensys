@@ -3,7 +3,7 @@
 //! The engine (`sensys-engine`) decides one event against a session's
 //! history, and expects whoever calls it to build that event: number the
 //! steps, remember a call's arguments until its result comes back, say
-//! what is in the model's context, ask the decision model its questions
+//! what is in the model's context (everything it was shown this session), ask the decision model its questions
 //! and write the answers on the event, and mark a result the model must
 //! not see as withheld.
 //!

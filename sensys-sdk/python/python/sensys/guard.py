@@ -7,11 +7,11 @@
     if v.allowed:
         v = run.result("c1", send(...))      # may the model see the result
     v = run.message("agent", "...")           # may it be delivered
-    run.forget(["c1"])                        # compaction dropped it
 
 Where `Runtime` takes whole events, a guard takes what happened and builds
 the event: it numbers the steps, remembers each call until its result,
-tracks what is in the model's context, asks the decision model the
+tracks what is in the model's context (everything it was shown this
+session), asks the decision model the
 program's questions and writes the answers on the event, keeps a refused
 result as withheld and drops a refused message. On a `Verdict` that is not
 `allowed`, give its `reason` to the model in place of what was refused.
@@ -125,8 +125,8 @@ class Guard:
         same directory continues from here; what came after is gone."""
         native(self._native.checkpoint)
 
-    def _submit(self, session: str, input: dict, agent_id, context, timestamp) -> Verdict:
-        options = {"agent_id": agent_id, "context": None if context is None else list(context)}
+    def _submit(self, session: str, input: dict, agent_id, timestamp) -> Verdict:
+        options = {"agent_id": agent_id}
         if timestamp is not None:
             options["timestamp"] = _encode(timestamp)
         text = native(self._native.submit, session, json.dumps(_encode(input)), json.dumps(options))
@@ -134,49 +134,44 @@ class Guard:
 
 
 class GuardSession:
-    """One session of a `Guard`. Every method takes `context=[ids]` to say
-    exactly what the model sees for that decision (default: the guard's own
-    list, `context`), `agent_id=`, and `timestamp=` (a timezone-aware
-    datetime or integer nanoseconds; default: now)."""
+    """One session of a `Guard`: one instance of an agent. Every method
+    takes `agent_id=` and `timestamp=` (a timezone-aware datetime or integer
+    nanoseconds; default: now)."""
 
     def __init__(self, guard: Guard, id: str):
         self.guard, self.id = guard, id
 
-    def call(self, tool: str, args: dict | None = None, *, id: str, agent_id=None, context=None, timestamp=None) -> Verdict:
+    def call(self, tool: str, args: dict | None = None, *, id: str, agent_id=None, timestamp=None) -> Verdict:
         """The model proposed a tool call: may it run. `id` names the call
         until its result."""
         input = {"call": {"id": id, "tool": tool, "args": args or {}}}
-        return self.guard._submit(self.id, input, agent_id, context, timestamp)
+        return self.guard._submit(self.id, input, agent_id, timestamp)
 
-    def result(self, id: str, result=None, *, agent_id=None, context=None, timestamp=None) -> Verdict:
+    def result(self, id: str, result=None, *, agent_id=None, timestamp=None) -> Verdict:
         """The call `id` returned: may the model see the result. A refused
         result stays in the history as withheld."""
         input = {"result": {"id": id, "result": {} if result is None else result}}
-        return self.guard._submit(self.id, input, agent_id, context, timestamp)
+        return self.guard._submit(self.id, input, agent_id, timestamp)
 
-    def failed(self, id: str, error=None, *, agent_id=None, context=None, timestamp=None) -> Verdict:
+    def failed(self, id: str, error=None, *, agent_id=None, timestamp=None) -> Verdict:
         """The call `id` failed."""
-        return self.guard._submit(self.id, {"failed": {"id": id, "error": error}}, agent_id, context, timestamp)
+        return self.guard._submit(self.id, {"failed": {"id": id, "error": error}}, agent_id, timestamp)
 
     def message(
         self, sender: str, text: str, *, id: str | None = None, to: str | None = None,
-        agent_id=None, context=None, timestamp=None,
+        agent_id=None, timestamp=None,
     ) -> Verdict:
         """A message was written by `sender` ("user", "agent", "system" or
         any name): may it be delivered. A refused message is not kept."""
         message = {"from": sender, "text": text, "id": id, "to": to}
-        return self.guard._submit(self.id, {"message": message}, agent_id, context, timestamp)
+        return self.guard._submit(self.id, {"message": message}, agent_id, timestamp)
 
     @property
     def context(self) -> list:
-        """The ids the guard takes to be in the model's context, oldest
-        first: results that were not withheld and messages delivered."""
+        """The ids in the model's context, oldest first: every result that
+        was not withheld and every message delivered. Nothing leaves it
+        while the session lives."""
         return self.guard._native.context(self.id)
-
-    def forget(self, ids) -> None:
-        """These items left the model's context (compaction, a trimmed
-        window). They stay in the session's history."""
-        self.guard._native.forget(self.id, list(ids))
 
     def close(self) -> None:
         """Forget the session."""

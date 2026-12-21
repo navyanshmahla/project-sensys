@@ -83,13 +83,19 @@ gets plain events, and its results are recorded without being decided.
 
 ### Context
 
-The guard keeps the list of what the model can see: results that were not
-withheld and messages that were delivered, oldest first (`run.context`). It
-writes that list as `context` on each decided event.
+A session is one instance of an agent. The guard keeps the list of what
+that agent's model has been shown: results that were not withheld and
+messages that were delivered, oldest first (`run.context`). It writes that
+list as `context` on each decided event.
 
-- `run.forget(ids)`: these left the context (compaction, a trimmed window).
-  They stay in the history.
-- `context=[...]` on any call: the exact list for that one decision.
+Nothing leaves the list. Once something has entered the context it counts
+as in the context for as long as the session lives, whatever the host later
+trims or summarises. The guard does not model compaction. A new agent
+instance is a new session, and starts empty.
+
+Under the guard, `s.context.has(mark)` and `s.session.has(mark)` therefore
+give the same answer. They differ only for a caller that feeds the engine
+directly and lists the context itself.
 
 ### Calls in parallel
 
@@ -211,4 +217,5 @@ pass a callable, or use the Rust API.
 - Approvals. `held` is reported; nothing resumes a held call.
 - Asking the model again about an item that was stored unanswered.
 - One session shared by several processes.
+- Compaction. What entered the context stays counted for the session.
 - Streamed messages, and redacting part of a result.

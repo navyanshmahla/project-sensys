@@ -91,6 +91,10 @@ bad pattern is a compile error.
 
 There is no default view. A policy says which one it means.
 
+The [runtime core](/docs/runtime-core) does not model compaction: it lists
+everything the session was shown, so under it the two views agree. They
+differ when a caller lists the context itself.
+
 ## What a policy decides
 
 `policy(on=...)` says what is decided:

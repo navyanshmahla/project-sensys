@@ -106,9 +106,11 @@ def test_the_guard_keeps_the_context(compiled, backend):
     assert run.result("c1", {"text": "our floor price is 40"}).allowed
     held = mail("a")
     assert (held.decision, held.allowed, held.held) == ("require_human_approval", False, True)
-    assert mail("b", context=[]).allowed  # the caller knows better, this once
-    run.forget(["c1"])  # compaction
-    assert run.context == [] and mail("c").allowed
+    # What entered the context stays in it for the session's life.
+    for n in range(5):
+        run.message("user", f"note {n}")
+    assert mail("b").decision == "require_human_approval" and len(run.context) == 6
+    assert not hasattr(run, "forget")
     run.close()
     assert mail("d").event["step"] == 1
 

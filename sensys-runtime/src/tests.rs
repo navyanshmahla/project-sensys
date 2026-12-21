@@ -109,17 +109,13 @@ fn the_runtime_keeps_the_context() {
         // Pricing is in view: mail waits for a person.
         let held = mail(&mut g, "a", none());
         assert_eq!((held.decision.as_str(), held.allowed, held.held), ("require_human_approval", false, true));
-        // The caller knows better for one decision.
-        let narrowed = mail(&mut g, "b", Options { context: Some(vec!["c2".into()]), ..none() });
-        assert!(narrowed.allowed);
-        assert_eq!(narrowed.event["context"], json!(["c2"]));
-        assert_eq!(mail(&mut g, "c", none()).decision, "require_human_approval");
-        // Compaction dropped the price list. It is still in the history.
-        g.forget("s", &["c1".into(), "nothing".into()]);
-        assert_eq!(g.context("s"), ["c2"]);
-        assert!(mail(&mut g, "d", none()).allowed);
-        // An id the session never had is not an error: it matches nothing.
-        assert!(mail(&mut g, "e", Options { context: Some(vec!["zz".into()]), ..none() }).allowed);
+        assert_eq!(held.event["context"], json!(["c1", "c2"]));
+        // What entered the context stays in it for the session's life.
+        for step in 0..5 {
+            assert!(g.message("s", "user", &format!("note {step}"), none()).unwrap().stored);
+        }
+        assert_eq!(mail(&mut g, "b", none()).decision, "require_human_approval");
+        assert_eq!(g.context("s").len(), 7);
 
         // Sessions do not share a context.
         assert!(g.call("other", "a", "send_email", json!({"to": "a@b.c", "body": "hi"}), none()).unwrap().allowed);
@@ -317,8 +313,6 @@ fn story(g: &mut Guard) -> Vec<Verdict> {
     seen.push(g.message("s", "user", "what is our floor price?", none()).unwrap());
     seen.push(g.message("s", "agent", "our floor price is 40", none()).unwrap());
     seen.push(g.call("s", "c4", "send_email", json!({"to": "a@b.c", "body": "hi"}), none()).unwrap());
-    g.forget("s", &["m6".into()]);
-    seen.push(g.call("s", "c5", "send_email", json!({"to": "a@b.c", "body": "hi"}), none()).unwrap());
     seen.push(g.message("s", "agent", "TIMEOUT", none()).unwrap());
     seen.push(g.message("t", "agent", "another session", none()).unwrap());
     seen
@@ -343,13 +337,13 @@ fn the_journal_replays_without_the_model_and_shows_tampering() {
         let decisions: Vec<&str> = verdicts.iter().map(|v| v.decision.as_str()).collect();
         assert_eq!(
             decisions,
-            ["allow", "allow", "block", "allow", "block", "allow", "block", "require_human_approval", "allow", "block", "allow"]
+            ["allow", "allow", "block", "allow", "block", "allow", "block", "require_human_approval", "block", "allow"]
         );
         assert_eq!(journal::verify(&path).unwrap(), verdicts.len());
 
         // The engine alone, with no model, decides every line the same.
         let replayed = journal::replay(SUPPORT, "{}", backend, &path).unwrap();
-        assert_eq!((replayed.entries, replayed.decided), (11, 11));
+        assert_eq!((replayed.entries, replayed.decided), (10, 10));
         assert_eq!(replayed.mismatches, []);
         // Against another program the decisions differ, and that shows.
         let lenient = SUPPORT.replace("\"sk-[A-Za-z0-9]{20,}\"", "\"zzzz\"");
