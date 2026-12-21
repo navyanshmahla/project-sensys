@@ -397,3 +397,29 @@ def test_tools_from_the_agents_own_list():
     assert client.sensys.verdicts[0].event["result"] == {"text": "card on file: 4111111111111111"}
     assert "4111111111111111" not in json.dumps(model.requests)
     assert model.requests[0]["tools"] == AGENT_TOOLS
+
+
+def test_a_real_endpoint():
+    """Opt-in: one guarded tool-calling turn against a real
+    OpenAI-compatible server. Set SENSYS_CHAT_URL and SENSYS_CHAT_MODEL
+    (and SENSYS_CHAT_KEY when it needs one)."""
+    import os
+
+    url, name = os.environ.get("SENSYS_CHAT_URL"), os.environ.get("SENSYS_CHAT_MODEL")
+    if not (url and name):
+        pytest.skip("SENSYS_CHAT_URL and SENSYS_CHAT_MODEL are not set")
+    openai = pytest.importorskip("openai")
+    p = s.Program("real")
+    tools = p.tools_from([{"type": "function", "function": {"name": "get_weather", "parameters": {
+        "type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}])
+    p.policy("no_weather", on=tools["get_weather"], require=s.event.args.city == "nowhere",
+             on_pass=s.ALLOW, on_fail=s.BLOCK)
+    upstream = openai.OpenAI(base_url=url, api_key=os.environ.get("SENSYS_CHAT_KEY", "none"))
+    client = s.wrap(upstream, p.compile(), retries=1)
+    reply = client.chat.completions.create(
+        model=name, messages=[{"role": "user", "content": "Use the tool to get the weather in Paris."}],
+        tools=[{"type": "function", "function": {"name": "get_weather", "parameters": {
+            "type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}],
+    )
+    assert not reply.choices[0].message.tool_calls  # the refused call never reaches the caller
+    assert any(not v.allowed for v in client.sensys.verdicts)

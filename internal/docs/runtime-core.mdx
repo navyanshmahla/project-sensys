@@ -13,7 +13,8 @@ and write its answers on the event, and mark a refused result as withheld.
 The **runtime core** does that work once. It is the crate `sensys-runtime/`,
 and its main type is `Guard`. It is a library: no server, no proxy, no
 provider wire format. A host (a proxy, a gateway, an SDK wrapper) tells it
-what happened and acts on the verdict.
+what happened and acts on the verdict. The first such host is the
+[client wrapper](/docs/client-wrapper).
 
 ```text
 host ──► Guard ──► decision model (HTTP)        asks the program's questions
@@ -207,13 +208,14 @@ An async gateway prepares, awaits its own model client without holding the
 guard, then commits. `Guard::submit` is the two halves with the built-in
 `Judge` in between.
 
-From Python the built-in client holds the interpreter while it waits for the
-model. A Python host that must not block should call the model itself and
-pass a callable, or use the Rust API.
+From Python, async code uses `acall`, `aresult`, `afailed` and `amessage`:
+the same calls, which do not hold the event loop while the decision model
+answers. The model may then be an `async def` callable.
 
 ## Not built
 
-- The proxy or gateway, and any provider's wire format.
+- The proxy or gateway. The [client wrapper](/docs/client-wrapper) feeds
+  the guard from inside a Python agent instead.
 - Approvals. `held` is reported; nothing resumes a held call.
 - Asking the model again about an item that was stored unanswered.
 - One session shared by several processes.

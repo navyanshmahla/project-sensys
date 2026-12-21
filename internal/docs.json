@@ -25,6 +25,7 @@
               "docs/context-policies",
               "docs/runtime",
               "docs/runtime-core",
+              "docs/client-wrapper",
               "docs/testing/strategy",
               "docs/testing/mutation-testing",
               "docs/ai-agents"

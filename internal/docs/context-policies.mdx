@@ -247,7 +247,8 @@ each decision. See [the DBSP backend](/docs/runtime#the-dbsp-backend).
 ## Not built
 
 - A proxy or gateway. The [runtime core](/docs/runtime-core) calls the
-  model and tracks the context, but something still has to feed it.
+  model and tracks the context, and the
+  [client wrapper](/docs/client-wrapper) feeds it from a Python agent.
 - Redacting part of a result. A result is allowed or withheld whole.
 - Marks that follow data through files, hand-offs to other agents, or
   across sessions.

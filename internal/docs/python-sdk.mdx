@@ -19,7 +19,7 @@ plans, types and validates it.
 
 ```bash
 cd sensys-sdk/python
-uv venv && uv pip install maturin pytest
+uv venv && uv pip install maturin pytest openai   # openai: only for the wrapper's tests
 .venv/bin/maturin develop
 .venv/bin/python -m pytest
 ```
@@ -247,6 +247,9 @@ report["rules"][0]["fail"]        # it is also a dict
 - `compiled.guard(...)` is one level up: it builds the events, asks the
   decision model and tracks the context. See
   [Runtime core](/docs/runtime-core).
+- `s.wrap(client, compiled)` is one more: it puts a whole agent under the
+  program by wrapping its model client. See
+  [Client wrapper](/docs/client-wrapper).
 - `decide` stores nothing. `append` adds a completed or failed call to the
   session's history, and raises `SensysError` if the event cannot follow it.
 - `compiled.session(id, env=)` is a shortcut for a runtime with one session.
