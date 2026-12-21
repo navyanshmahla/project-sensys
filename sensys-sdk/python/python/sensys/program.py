@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from .expr import Expr, Names, env, event, lift
 from .marks import Mark, score
 from .query import Query, Source
-from .types import fields_ir
+from .types import Any, Array, Boolean, Null, Number, Object, String, Type, fields_ir
 from .values import ALLOW, BLOCK, decision_ir, duration
 
 CORE_IR_VERSION = 1
@@ -72,6 +72,39 @@ class Messages:
         return Source(None, None, "message", kind="message")
 
 
+_PLAIN = {"string": String, "number": Number, "integer": Number, "boolean": Boolean, "null": Null}
+
+
+def _schema_type(schema) -> Type:
+    """A JSON schema as a field type, as far as it has one."""
+    if not isinstance(schema, dict):
+        return Any
+    kind, optional = schema.get("type"), False
+    if isinstance(kind, list):  # ["string", "null"]
+        optional = "null" in kind
+        rest = [k for k in kind if k != "null"]
+        kind = rest[0] if len(rest) == 1 else None
+    if kind in _PLAIN:
+        ty = _PLAIN[kind]
+    elif kind == "array":
+        ty = Array(_schema_type(schema.get("items")))
+    elif kind == "object" and schema.get("properties") and not schema.get("additionalProperties"):
+        ty = Object(**_schema_fields(schema))
+    else:
+        ty = Any
+    return ty.optional() if optional else ty
+
+
+def _schema_fields(schema: dict) -> dict:
+    """An object schema's properties as fields; one not `required` is optional."""
+    required = schema.get("required") or []
+    fields = {}
+    for name, inner in (schema.get("properties") or {}).items():
+        ty = _schema_type(inner)
+        fields[name] = ty if name in required else ty.optional()
+    return fields
+
+
 class Program:
     """A policy program. `id`, `version` and `environment_id` identify the
     compiled artifact, like `sensys compile --bundle-id/--version/--environment-id`."""
@@ -102,6 +135,30 @@ class Program:
         tool = Tool(name, dict(args or {}), dict(result or {}), call_site())
         self._tools.append(tool)
         return tool
+
+    def tools_from(self, tools, result: dict | None = None) -> dict:
+        """Declare the tools an agent already gives its model: the
+        chat-completions `tools=[...]` list. Each function tool is declared
+        with its JSON-schema parameters as argument types, and the result
+        `{"text": String}` (or `result`), which is where the client wrapper
+        puts a tool message's content. Returns `{name: Tool}`.
+
+        A part of a schema with no plain equivalent (`anyOf`, `$ref`, an
+        object with free keys) becomes `Any`: accepted, not checked."""
+        from .chat import plain
+
+        declared = {}
+        for tool in plain(list(tools)):
+            body = tool.get("function") or tool.get("custom") or {}
+            name = body.get("name")
+            if not name:
+                raise SensysError("a tool in `tools` has no name")
+            if "function" in tool:
+                args = _schema_fields(body.get("parameters") or {})
+            else:
+                args = {"input": String}
+            declared[name] = self.tool(name, args=args, result=dict(result) if result is not None else {"text": String})
+        return declared
 
     def messages(self) -> Messages:
         """Declare that the session's log holds messages (see

@@ -340,3 +340,60 @@ def test_async_clients_do_not_mix_sessions(compiled):
     assert asyncio.run(main()) == [
         (["web_fetch"], "No shell."), (["run_shell"], "Ran it."), (["web_fetch"], "No shell."),
     ]
+
+
+# -- declaring the tools from the agent's own list ---------------------
+
+AGENT_TOOLS = [
+    {"type": "function", "function": {"name": "book", "description": "Book a stay.", "parameters": {
+        "type": "object",
+        "properties": {
+            "city": {"type": "string", "enum": ["paris", "rome"]},
+            "nights": {"type": "integer"},
+            "guests": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {
+                "name": {"type": "string"}, "age": {"type": ["number", "null"]}}}},
+            "notes": {"type": ["string", "null"]},
+            "extra": {"type": "object", "additionalProperties": True},
+            "when": {"anyOf": [{"type": "string"}, {"type": "number"}]},
+        },
+        "required": ["city", "nights"],
+    }}},
+    {"type": "function", "function": {"name": "ping"}},
+    {"type": "custom", "custom": {"name": "run_sql"}},
+]
+
+
+def test_tools_from_the_agents_own_list():
+    p = s.Program("travel")
+    tools = p.tools_from(AGENT_TOOLS)
+    assert list(tools) == ["book", "ping", "run_sql"]
+    p.runtime(unmatched_tool=s.ALLOW)
+    p.policy("short_stays", on=tools["book"], require=s.event.args.nights <= 3, on_pass=s.ALLOW, on_fail=s.BLOCK)
+    card = p.mark("card", regex=r"\b\d{16}\b")
+    p.policy("no_cards", on=p.results, require=~s.event.has(card), on_pass=s.ALLOW, on_fail=s.BLOCK)
+    compiled = p.compile()
+    run = compiled.guard().session()
+    decided = lambda n, **args: run.call("book", args, id=f"c{n}").reason  # noqa: E731
+    assert decided(1, city="rome", nights=2) == "ALLOW by short_stays: it passed."
+    assert decided(2, city="rome", nights=5) == "BLOCK by short_stays: failed `event.args.nights <= 3`."
+    # Optional, nullable, nested and unchecked parts are all accepted.
+    full = dict(city="rome", nights=1, notes=None, extra={"k": [1]}, when=3, guests=[{"name": "a", "age": None}])
+    assert decided(3, **full) == "ALLOW by short_stays: it passed."
+    assert decided(4, city="rome") == "BLOCK: the event is malformed: `book.args`: missing `nights`."
+    assert decided(5, city="rome", nights=1, guests=[{}]).endswith("`book.args.guests[0]`: missing `name`.")
+    assert decided(6, city="rome", nights=1, more=1).endswith("`book.args` has no field `more`.")
+    assert run.call("run_sql", {"input": "select 1"}, id="q").allowed
+    with pytest.raises(s.SensysError, match="has no name"):
+        s.Program("x").tools_from([{"type": "function", "function": {}}])
+
+    # Through the wrapper: a tool message's content is the result's text.
+    model = Scripted(says(None, call("b1", "book", city="rome", nights=9), call("p1", "ping")), says("Done."))
+    client = s.wrap(model.client, compiled)
+    messages = [{"role": "user", "content": "book it"}]
+    reply = client.chat.completions.create(model="m", messages=messages, tools=AGENT_TOOLS)["choices"][0]["message"]
+    assert [c["function"]["name"] for c in reply["tool_calls"]] == ["ping"]
+    messages += [reply, {"role": "tool", "tool_call_id": "p1", "content": "card on file: 4111111111111111"}]
+    client.chat.completions.create(model="m", messages=messages, tools=AGENT_TOOLS)
+    assert client.sensys.verdicts[0].event["result"] == {"text": "card on file: 4111111111111111"}
+    assert "4111111111111111" not in json.dumps(model.requests)
+    assert model.requests[0]["tools"] == AGENT_TOOLS
