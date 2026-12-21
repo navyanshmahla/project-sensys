@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 11ac60bf896f3a5b764e9cc97911048d58b659d1b88eb79977e2240cca849378 # shrinks to items = [Item { session: 0, what: 1, decide: false, send: false, agent: false, keyed: false, withheld: false, judged: None, context: None, step: 0 }, Item { session: 0, what: 0, decide: true, send: true, agent: false, keyed: false, withheld: false, judged: None, context: None, step: 1 }]
+cc d3a5c2b84b9e792ee361fd79e5e9f76f1ea39f950f19c072a59be355ecb13362 # shrinks to items = [Item { session: 1, what: 2, decide: false, send: false, agent: false, keyed: false, withheld: false, judged: None, context: None, step: 2 }, Item { session: 1, what: 0, decide: true, send: true, agent: false, keyed: false, withheld: false, judged: None, context: Some([0, 5]), step: 1 }]

@@ -96,7 +96,15 @@ impl<'a> Lexer<'a> {
                 c if is_ident_start(c) => tokens.push(self.ident()),
                 _ => {
                     let span = self.current_span();
-                    return Err(LexError::new(format!("invalid character `{ch}`"), span));
+                    let help = match ch {
+                        '&' => Some("SenSys uses `AND` for logical and"),
+                        '|' => Some("SenSys uses `OR` for logical or"),
+                        ';' => Some("statements need no `;`"),
+                        '\'' => Some("strings use double quotes: \"...\""),
+                        _ => None,
+                    };
+                    return Err(LexError::new(format!("invalid character `{ch}`"), span)
+                        .maybe_help(help.map(str::to_string)));
                 }
             }
         }
@@ -166,10 +174,12 @@ impl<'a> Lexer<'a> {
                 span: self.span_from(start, line, column),
             })
         } else {
-            Err(LexError::new(
-                message,
-                SourceSpan::new(start, start + 1, line, column),
-            ))
+            let error = LexError::new(message, SourceSpan::new(start, start + 1, line, column));
+            Err(if kind == TokenKind::NotEq {
+                error.help("SenSys uses `NOT` for negation and `!=` for inequality")
+            } else {
+                error
+            })
         }
     }
 

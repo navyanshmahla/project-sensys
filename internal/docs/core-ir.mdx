@@ -1,0 +1,365 @@
+---
+title: "Core IR"
+description: "The compiled form of a policy program, how to extend it, and the internal plans built from it."
+---
+
+# Core IR
+
+`sensys compile` lowers a checked `.sensys` file to core IR, defined in
+`sensys-engine/src/core_ir/`. Core IR is the canonical artifact: it is what
+gets serialized (debug JSON or canonical CBOR), hashed and versioned. Other
+front ends, such as the [Python SDK](/docs/python-sdk), compile to the same IR. Everything
+after it is internal and rebuilt from it.
+
+```text
+.sensys ─▶ parse ─▶ check ─▶ lower ─▶ core IR                (canonical artifact)
+Python  ─▶ draft ─────────────────────▶  │
+                                         ▼
+                      runtime: reference backend, or the DBSP backend
+                                                           (internal, rebuilt)
+```
+
+The artifact is `{ "format": "sensys.core.v1", "program": ... }`.
+`program.version` is `1`.
+
+Core IR has two layers:
+
+- **A fixed core** that changes rarely: expressions, query operators over the
+  event log, and the shape of a rule.
+- **Extensions**, named in the IR and given meaning by a registry: output
+  kinds, aggregates and scalar functions. Event kinds are plain data.
+
+A new feature, such as a reward output, is an extension. It does not change
+the core.
+
+## Program
+
+```text
+CoreProgram
+  version          1
+  id, label, environment_id    from the compile context (--bundle-id, --version, --environment-id)
+  event_kinds      [EventKindDecl { name, fields, key?, variants: [{ key, fields }] }]
+  environment      [FieldSchemaIr]            (empty when no ENV)
+  agents           [agent_id]
+  outputs          [OutputDecl { name, kind, default, defaults? }]
+  rules            [Rule]
+  runtime          { max_lateness?, malformed: { output: value } }
+  requires         [{ kind: output|aggregate|function, name, version }]
+  judgments        [{ name, question, system? }]   (omitted when empty)
+```
+
+- `FieldSchemaIr` is `{ name, type, optional, default? }`. Types are tagged:
+  `{"type": "string"}`, `{"type": "array", "items": ...}`,
+  `{"type": "object", "fields": [...]}`. An optional field (`string?`) has
+  `optional: true` and its type wrapped as `{"type": "optional", "inner": ...}`.
+  An ENV default is a constant expression.
+- An event kind with a `key` is a union: each variant adds its own fields.
+- `requires` lists every extension the program uses, with the version it was
+  built for. Validation rejects a program that uses an unlisted extension, or
+  lists a version the registry does not have.
+- An output's `defaults` maps an event kind to the value it takes when no
+  rule emits for an event of that kind; other kinds take `default`. It is
+  how a result or a message with no policy is allowed while a tool call with
+  none is blocked. Omitted when empty.
+- `judgments` lists the questions the program asks of a model the engine
+  does not run. See [Messages and outside facts](#messages-and-outside-facts).
+- `max_lateness` is nanoseconds as a decimal string. It is omitted when unset,
+  so programs without it keep their hash.
+
+## Rule
+
+```text
+Rule
+  id, description
+  trigger   { kind, matching: [{ path, value }], filters: [CoreExpr] }
+  lets      [Let { name, root: NodeId, result_type }]
+  nodes     [Node { id, op: Op }]       one operator arena per rule
+  check     [CoreExpr]                  all must hold
+  case      { pass, fail, missing, error }
+  emit      output name
+  origins?  source locations, for diagnostics only
+```
+
+A rule applies when the decided event has the trigger's kind, its `matching`
+fields equal the literals, and every filter is true. An applicable rule
+evaluates `check` in order and emits the `case` value for its outcome to the
+`emit` output. A rule that does not apply emits nothing. Each output's kind
+combines the emitted values. When nothing is emitted, the output gets its
+`default`.
+
+## Queries
+
+A `Let` names the root of a small operator graph in the rule's `nodes`.
+Operators read earlier nodes by id.
+
+| Op | Fields | Meaning |
+|---|---|---|
+| `scan` | `kind`, `alias`, `matching`, `window?` | history events of one kind, optionally in a window |
+| `let_ref` | `name`, `alias` | the rows of an earlier array-valued let, with their positions |
+| `filter` | `input`, `predicate` | rows where the predicate is true |
+| `join` | `left`, `right`, `predicate` | pairs where the predicate is true |
+| `aggregate` | `input`, `keys: [{slot, expr}]`, `aggregates: [{slot, function, argument?}]` | one row per group |
+| `sort` | `input`, `keys` | stable sort |
+| `limit` | `input`, `count` | the first `count` rows |
+| `top_k` | `input`, `keys`, `count` | sort and keep `count` rows |
+| `project` | `input`, `expr` | one value per row |
+| `distinct` | `input` | first of each equal value, in order |
+| `materialize` | `input`, `mode: scalar\|optional_single\|array` | the let's value |
+
+- A window is `before { anchor }`, `within_steps { steps }` or
+  `within_duration { nanoseconds }`, relative to the decided event. The two
+  `within` windows only see steps before the decided event.
+- A sort key is an expression, or the `event_step`, `event_id` or `position`
+  of an alias. Front ends add step and id keys so that ordering is total and
+  never depends on storage order: `.sensys` does this for `LATEST`, `FIRST`,
+  `ALL` and `DISTINCT`.
+- `materialize` gives the let its cardinality. For `scalar` and
+  `optional_single`, no row is MISSING and more than one row is ERROR.
+
+## Expressions
+
+`CoreExpr` is tagged by `kind`:
+
+| Kind | Fields |
+|---|---|
+| `literal` | `value`: `string`, `number` (exact `{numerator, denominator}`), `duration` (nanoseconds), `boolean`, `null` |
+| `path` | `root`: `event`, `environment`, `alias(name)`, `let(name)`, `variable(name)`; `segments` |
+| `array`, `record` | items / named fields |
+| `unary` | `not`, `negate`, `positive`, `exists`, `not_exists` |
+| `binary` | `add`, `subtract`, `multiply`, `divide`, `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `and`, `or`, `in`, `not_in` |
+| `quantifier` | `all`, `any`, `none`; `variable`, `collection`, `predicate` |
+| `call` | `function`, `args`: a registered scalar function |
+| `group_key`, `aggregate_value` | `slot`: a result of the nearest `aggregate` below |
+
+Percentages lower to exact numbers (`15%` is `3/20`). Durations lower to
+nanoseconds. New behaviour is added as a `call` to a named function, never as
+a new kind.
+
+## Semantics
+
+The reference evaluator, `core_ir/eval/`, defines what a program means. Every
+runtime backend is tested against it.
+
+- Numbers are exact rationals. Time is exact nanoseconds.
+- Reading an absent value is MISSING. A type error, division by zero, or a
+  wrong row count is ERROR. A fault decides the rule's outcome (`missing` or
+  `error`) unless it is short-circuited away. `AND`, `OR` and quantifiers
+  short-circuit left to right.
+- Lets are lazy: each is evaluated at most once per decision, and only if
+  something demands it. `x EXISTS` evaluates only what decides whether rows
+  exist, never the ordering keys or the projection.
+- Results never depend on storage order.
+
+### Admission and malformed events
+
+`core_ir/eval/admit.rs` says which events may enter a log. An event is
+admitted when:
+
+- it fits its kind's schema: a declared kind and variant, no missing or
+  undeclared fields, and every value of the declared type;
+- its step is greater than every earlier step;
+- its id has not been used;
+- it is not more than `runtime.max_lateness` behind the newest timestamp.
+  Without `max_lateness`, timestamps may interleave freely.
+
+A history event that breaks a rule is rejected and never stored. A decided
+event that breaks one is **malformed**:
+
+- no rule runs;
+- every output takes its `runtime.malformed` value (the output's default when
+  none is declared; `.sensys` sets `MALFORMED_EVENT`, BLOCK by default);
+- every rule reports `error` with the fault `malformed event`;
+- the result lists the reasons: `unknown_kind`, `unknown_variant`, `schema`,
+  `step_not_increasing`, `duplicate_id` or `late`.
+
+`evaluate` is the evaluator without admission. `decide` is admission followed
+by `evaluate`, and is what the API and the runtime use.
+
+### Explanations
+
+`core_ir/explain.rs` derives an explanation from a result. It never changes
+the result. For each output it gives:
+
+| Field | Meaning |
+|---|---|
+| `deciding` | the rules whose emitted value is the output's value, in rule order |
+| `overridden` | the rules that emitted a different value |
+| `defaulted` | no rule emitted, so the output's default applied |
+| `conflict` | the rules that emitted did not all emit the same value |
+
+| `reasons` | for each deciding rule: `rule`, `description`, `outcome`, the failed `check` as written, what its lets `found`, and for a fault the `missing` path and the history item it was reading (`at`) |
+| `message` | the reasons as one text |
+
+The evaluator records what a reason needs while it runs (`failed`, `found`,
+`missing`, `at` on a rule's evaluation). It evaluates nothing extra for
+this, so outcomes do not change, and every backend reports the same. A
+check's text comes from the rule's origins: the source excerpt, or `shown`
+when a front end gives a better wording.
+
+It also carries notes. `unknown_agent` is added when the program lists
+`agents` and the event's `metadata.agent_id` is absent or not listed. A note
+never affects the result.
+
+## Tool events
+
+Tool calls are an event pack in `core_ir/tools.rs`. It has three kinds,
+`tool_proposed`, `tool_completed` and `tool_failed`, keyed by `tool`, with one
+variant per declared tool:
+
+| Kind | Common fields | Variant fields |
+|---|---|---|
+| `tool_proposed` | `tool`, `status`, `tool_call_id`, `step`, `metadata` | `args` |
+| `tool_completed` | same | `args`, `result` |
+| `tool_failed` | same | `args`, `error` |
+
+`metadata` has `timestamp`, and optionally `agent_id` and `run_id`.
+`.sensys` policies trigger on `tool_proposed` and emit to one `decision`
+output.
+
+A field every variant declares (`args`, `result`) can be read on a row that
+is not narrowed to one tool. Its type is the shared one, or `any`.
+
+## Messages and outside facts
+
+These are added to a program only when it asks for them (`api::event_kinds`),
+so other programs keep their bytes. The Python SDK asks when a program uses
+[context policies](/docs/context-policies).
+
+| Addition | Where | Meaning |
+|---|---|---|
+| kind `message` | `core_ir/messages.rs` | `id`, `step`, `from`, `to?`, `text`, `metadata` |
+| `withheld: boolean` | `tool_completed`, default false | the call happened; the model did not see the result |
+| `context: [string]?` | proposed, completed, message | ids of the items in the model's context |
+| `judgments: { name?: { answer, score } }?` | every kind | a model's stored answers about this event |
+
+- Any kind can be decided, not only `tool_proposed`. A rule runs when its
+  trigger's kind is the event's kind. Proposals are still never appended.
+- `judgments` and `context` are ordinary fields. An absent one is MISSING,
+  so a rule that reads it takes its `missing` case. That is the whole
+  fail-closed rule.
+- Admission refuses a `score` outside 0 to 1.
+- `core_ir/judgments.rs` walks the rules for `<event or row>.judgments.<name>`
+  and reports, per question, the kinds and tools it must be answered on.
+
+## Draft programs
+
+Front ends do not plan queries themselves. They emit a **draft program**:
+core IR in which each rule has `queries: [{name, query}]` in place of `lets`
+and `nodes`, and no `requires`. `core_ir::draft::finish` then:
+
+1. plans each query into operators, in order (a query may read earlier ones);
+2. infers each let's `result_type` from its operators (`core_ir/infer.rs`);
+3. fills `requires` with the extensions the program uses;
+4. validates the program.
+
+`.sensys` lowering and the Python SDK both go through this step, so the same
+policy gives the same IR from either front end. A query is JSON:
+
+```json
+{
+  "mode": "scalar",
+  "value": { "kind": "call", "function": "@sum", "args": [ ...r.args.amount... ] },
+  "from": { "source": { "source": "tool", "tool": "send_refund", "status": "completed" }, "alias": "r" },
+  "filters": [ ... ],
+  "window": { "window": "within_duration", "nanoseconds": "86400000000000" }
+}
+```
+
+- `mode` is `latest`, `first`, `all`, `distinct` or `scalar`.
+- `from` and each `joins[].relation` read a tool's calls or an earlier
+  query (`{"source": "let", "name": ...}`). A relation may have its own
+  `window`.
+- Optional parts are `joins`, `filters`, `window`, `group_by`, `having` and
+  `order_by`.
+- Aggregates are written as calls to `@count`, `@sum`, `@min` and `@max`.
+  Paths use `{"root": "alias", "name": ...}` for query rows.
+
+Planner errors name the rule and query and carry the query's origin. The
+JSON API (`sensys_engine::api`) exposes `finish_draft` and the rest of the
+engine as JSON in and out; it is what the Python module wraps.
+
+## Extensions
+
+Extensions live in `core_ir/ext/`. Each one is a trait implementation,
+registered in `Registry::builtin`:
+
+- `OutputKind`: the type of values rules may emit, how emitted values combine
+  (`combine`), and how a value is checked and rendered. An optional `severity`
+  lets the checker find rules that can never change the result. `decision` is
+  the built-in output: allow < warn < require_human_approval < block, and the
+  most severe value emitted wins.
+- `AggregateFn`: a function over the rows of a group. The built-ins are
+  `count`, `sum`, `min` and `max`.
+- `ScalarFn`: a pure function with a fixed arity, called through `call`. Its
+  optional `check` validates the arguments at compile time. The built-ins
+  are `len`, `matches(text, pattern)` (a literal pattern, Rust `regex`
+  syntax) and `text(value)` (a string as is, anything else as JSON with
+  sorted keys).
+
+The validator, evaluator and checker only call these traits. Nothing outside
+an extension's file matches on its name. Methods a backend may use for speed
+(`props`, `linear`, `given_totals`) have conservative defaults, so an extension only needs to
+define its semantics.
+
+## Example
+
+```sensys
+POLICY cap {
+  WHEN pay.PROPOSED
+  LET paid = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p WITHIN 24h
+  REQUIRE paid + event.args.amount <= 100
+  ON PASS ALLOW ON FAIL BLOCK
+}
+```
+
+lowers to (types and origins omitted):
+
+```json
+{
+  "id": "cap",
+  "trigger": { "kind": "tool_proposed",
+               "matching": [{ "path": ["tool"], "value": { "type": "string", "value": "pay" } }],
+               "filters": [] },
+  "lets": [{ "name": "paid", "root": 3 }],
+  "nodes": [
+    { "id": 0, "op": { "op": "scan", "kind": "tool_completed", "alias": "p",
+                       "matching": [{ "path": ["tool"], "value": { "type": "string", "value": "pay" } }],
+                       "window": { "window": "within_duration", "nanoseconds": "86400000000000" } } },
+    { "id": 1, "op": { "op": "aggregate", "input": 0, "keys": [],
+                       "aggregates": [{ "slot": 0, "function": "sum",
+                                        "argument": { "kind": "path", "root": { "root": "alias", "name": "p" },
+                                                      "segments": ["args", "amount"] } }] } },
+    { "id": 2, "op": { "op": "project", "input": 1, "expr": { "kind": "aggregate_value", "slot": 0 } } },
+    { "id": 3, "op": { "op": "materialize", "input": 2, "mode": "scalar" } }
+  ],
+  "check": [{ "kind": "binary", "op": "lte",
+              "left": { "kind": "binary", "op": "add",
+                        "left": { "kind": "path", "root": { "root": "let", "name": "paid" }, "segments": [] },
+                        "right": { "kind": "path", "root": { "root": "event" }, "segments": ["args", "amount"] } },
+              "right": { "kind": "literal", "value": { "type": "number", "value": { "numerator": "100", "denominator": "1" } } } }],
+  "case": { "pass": { "type": "string", "value": "allow" }, "fail": { "type": "string", "value": "block" },
+            "missing": { "type": "string", "value": "block" }, "error": { "type": "string", "value": "block" } },
+  "emit": "decision"
+}
+```
+
+The program lists `requires: [output decision v1, aggregate sum v1]`.
+
+## How a Program Runs
+
+Nothing below the artifact is stored or stable. A [runtime](/docs/runtime)
+loads the artifact and builds what it needs from it.
+
+- **Reference backend** (`runtime/reference.rs`): keeps each session's log
+  and runs `core_ir/eval` over all of it on every decision. It is the
+  definition the other backend is tested against.
+- **DBSP backend** (`runtime/dbsp/`): keeps the rows each query reads, filed
+  by key and dropped when they leave every window, and keeps running totals
+  for keyed sums and counts. A decision still ends in `core_ir/eval`; each
+  scan is only handed fewer rows. `sensys explain-plan` prints what it keeps
+  for a program.
+
+The engine used to have its own logical, incremental and physical plans with
+a test-only executor. They were removed when the DBSP backend replaced them.
+What remains of them is `src/oracle/`, the old logical-plan evaluator, kept
+only in tests as a second implementation to compare `core_ir/eval` against.

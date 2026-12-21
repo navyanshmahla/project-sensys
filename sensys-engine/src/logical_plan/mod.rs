@@ -1,11 +1,10 @@
-//! Internal compiler middle-end.
+//! The logical plan: an older, internal form of a program as a dataflow DAG.
 //!
-//! The logical plan is intentionally not part of SenSys's stable serialized
-//! artifact. It normalizes PolicyIR into a deterministic relational/dataflow
-//! DAG for the optimizer and physical planner.
+//! Nothing runs it any more. `ir` still holds a few catalog and enum types
+//! the front end and core IR use, and in tests `core_ir::plan` builds
+//! logical plans for the second evaluator (`crate::oracle`).
 
 pub(crate) mod ir;
-pub(crate) mod planner;
 
 #[cfg(test)]
 mod tests;

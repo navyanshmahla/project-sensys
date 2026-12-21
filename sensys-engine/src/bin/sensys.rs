@@ -1,7 +1,5 @@
 use sensys_engine::{
-    compile_incremental_plan_debug_json, compile_sensys_source,
-    compile_physical_plan_debug_json, sha256_hex, to_canonical_cbor, to_debug_json,
-    LoweringContext,
+    render_diagnostics, sha256_hex, Compiled, LoweringContext, Runtime, TraceReport,
 };
 use std::env;
 use std::fs;
@@ -9,13 +7,18 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 fn main() {
-    if let Err(err) = run() {
-        eprintln!("error: {err}");
-        process::exit(1);
+    match run() {
+        Ok(code) => process::exit(code),
+        Err(err) => {
+            eprintln!("error: {err}");
+            process::exit(1);
+        }
     }
 }
 
-fn run() -> Result<(), String> {
+/// Exit codes: 0 success, 1 error (or warnings with `compile --deny-warnings`),
+/// 2 `check` found warnings.
+fn run() -> Result<i32, String> {
     let mut args = env::args().skip(1);
     let Some(command) = args.next() else {
         return Err(usage());
@@ -23,17 +26,190 @@ fn run() -> Result<(), String> {
 
     match command.as_str() {
         "compile" => compile(args.collect()),
-        "plan" => plan(args.collect()),
-        "hash" => hash(args.collect()),
+        "explain-plan" => explain_plan(args.collect()),
+        "hash" => hash(args.collect()).map(|_| 0),
+        "check" => check(args.collect()),
+        "eval" => eval(args.collect()),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
-            Ok(())
+            Ok(0)
         }
         _ => Err(usage()),
     }
 }
 
-fn compile(args: Vec<String>) -> Result<(), String> {
+fn check(args: Vec<String>) -> Result<i32, String> {
+    let mut input = None;
+    let mut json = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--format" => {
+                index += 1;
+                json = match value_arg(&args, index, "--format")?.as_str() {
+                    "json" => true,
+                    "text" => false,
+                    other => {
+                        return Err(format!("unknown format `{other}`; expected `text` or `json`"))
+                    }
+                };
+            }
+            value if value.starts_with('-') => {
+                return Err(format!("unknown option `{value}`\n\n{}", usage()));
+            }
+            value => {
+                if input.is_some() {
+                    return Err(format!("unexpected argument `{value}`\n\n{}", usage()));
+                }
+                input = Some(PathBuf::from(value));
+            }
+        }
+        index += 1;
+    }
+    let input = input.ok_or_else(usage)?;
+    let source = fs::read_to_string(&input)
+        .map_err(|err| format!("failed to read `{}`: {err}", input.display()))?;
+    let ctx = LoweringContext {
+        policy_bundle_id: infer_bundle_id(&input),
+        version: "0.1.0".into(),
+        environment_id: "default".into(),
+    };
+    let Some(compiled) = compile_or_report(&source, &input, ctx) else {
+        return Ok(1);
+    };
+    let report = compiled.check();
+    if json {
+        let bytes = serde_json::to_string_pretty(&report).map_err(|err| err.to_string())?;
+        println!("{bytes}");
+    } else {
+        print!("{}", report.render_text());
+    }
+    Ok(if report.findings.is_empty() { 0 } else { 2 })
+}
+
+/// Compiles `source`, or prints every error (rustc-style, to stderr) and
+/// returns `None`.
+/// Replays recorded traces through a program and reports what it decided.
+fn eval(args: Vec<String>) -> Result<i32, String> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut environment = None;
+    let mut json = false;
+    let mut max_examples = 5;
+    let mut backend = String::from("reference");
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--backend" => {
+                index += 1;
+                backend = value_arg(&args, index, "--backend")?;
+            }
+            "--env" => {
+                index += 1;
+                environment = Some(PathBuf::from(value_arg(&args, index, "--env")?));
+            }
+            "--format" => {
+                index += 1;
+                json = match value_arg(&args, index, "--format")?.as_str() {
+                    "json" => true,
+                    "text" => false,
+                    other => {
+                        return Err(format!("unknown format `{other}`; expected `text` or `json`"))
+                    }
+                };
+            }
+            "--max-examples" => {
+                index += 1;
+                max_examples = value_arg(&args, index, "--max-examples")?
+                    .parse()
+                    .map_err(|_| "`--max-examples` takes a number".to_string())?;
+            }
+            value if value.starts_with('-') => {
+                return Err(format!("unknown option `{value}`\n\n{}", usage()));
+            }
+            value => paths.push(PathBuf::from(value)),
+        }
+        index += 1;
+    }
+    if paths.len() < 2 {
+        return Err(usage());
+    }
+    let read = |path: &Path| {
+        fs::read_to_string(path).map_err(|err| format!("failed to read `{}`: {err}", path.display()))
+    };
+    let input = paths.remove(0);
+    let text = read(&input)?;
+    // A core IR artifact is JSON; anything else is `.sensys` source.
+    let program = if !text.trim_start().starts_with('{') {
+        let ctx = LoweringContext {
+            policy_bundle_id: infer_bundle_id(&input),
+            version: "0.1.0".into(),
+            environment_id: "default".into(),
+        };
+        let Some(compiled) = compile_or_report(&text, &input, ctx) else {
+            return Ok(1);
+        };
+        String::from_utf8(compiled.to_json().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?
+    } else {
+        text
+    };
+    let environment = match &environment {
+        Some(path) => read(path)?,
+        None => "{}".into(),
+    };
+    let mut runtime =
+        Runtime::open_backend(&program, &environment, &backend).map_err(|e| api_error(&e))?;
+    if runtime.warnings().problems() > 0 {
+        eprint!("{}", runtime.warnings().render_text());
+    }
+    let mut report = TraceReport::new(max_examples);
+    for path in &paths {
+        let file = fs::File::open(path)
+            .map_err(|err| format!("failed to read `{}`: {err}", path.display()))?;
+        runtime.replay(&path.display().to_string(), std::io::BufReader::new(file), &mut report)?;
+    }
+    if json {
+        println!("{}", report.to_json());
+    } else {
+        print!("{}", report.render_text());
+    }
+    Ok(0)
+}
+
+/// The messages of a JSON API error list, one per line.
+fn api_error(errors: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(errors) {
+        Ok(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|e| e["message"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => errors.to_string(),
+    }
+}
+
+/// The program in a file: `.sensys` source, or a JSON artifact (what a
+/// program written in Python compiles to).
+fn compile_or_report(source: &str, path: &Path, ctx: LoweringContext) -> Option<Compiled> {
+    if source.trim_start().starts_with('{') {
+        return match Compiled::from_artifact(source) {
+            Ok(compiled) => Some(compiled),
+            Err(errors) => {
+                eprintln!("error: `{}`: {}", path.display(), api_error(&errors));
+                None
+            }
+        };
+    }
+    match Compiled::from_source_diagnostics(source, ctx) {
+        Ok(compiled) => Some(compiled),
+        Err(diagnostics) => {
+            eprint!("{}", render_diagnostics(&diagnostics, source, &path.display().to_string()));
+            None
+        }
+    }
+}
+
+fn compile(args: Vec<String>) -> Result<i32, String> {
     let mut input = None;
     let mut output = None;
     let mut bundle_id = None;
@@ -41,6 +217,7 @@ fn compile(args: Vec<String>) -> Result<(), String> {
     let mut environment_id = "default".to_string();
     let mut format = OutputFormat::Json;
     let mut print_hash = false;
+    let mut deny_warnings = false;
 
     let mut index = 0;
     while index < args.len() {
@@ -68,6 +245,9 @@ fn compile(args: Vec<String>) -> Result<(), String> {
             "--print-hash" => {
                 print_hash = true;
             }
+            "--deny-warnings" => {
+                deny_warnings = true;
+            }
             value if value.starts_with('-') => {
                 return Err(format!("unknown option `{value}`\n\n{}", usage()));
             }
@@ -91,12 +271,25 @@ fn compile(args: Vec<String>) -> Result<(), String> {
         environment_id,
     };
 
-    let compiled = compile_sensys_source(&source, ctx).map_err(|err| err.to_string())?;
+    let compiled = match compile_or_report(&source, &input, ctx) {
+        Some(compiled) => compiled,
+        None => return Ok(1),
+    };
+    // Warnings go to stderr so the artifact on stdout stays machine-readable.
+    let warnings = compiled.check();
+    if !warnings.findings.is_empty() {
+        eprint!("{}", warnings.render_text());
+        if deny_warnings {
+            eprintln!("error: refusing to write the artifact: warnings are denied (--deny-warnings)");
+            return Ok(1);
+        }
+    }
     let artifact = match format {
         OutputFormat::Json => {
-            to_debug_json(&compiled).map_err(|err| format!("failed to serialize JSON: {err}"))?
+            compiled.to_json().map_err(|err| format!("failed to serialize JSON: {err}"))?
         }
-        OutputFormat::Cbor => to_canonical_cbor(&compiled)
+        OutputFormat::Cbor => compiled
+            .to_cbor()
             .map_err(|err| format!("failed to serialize canonical CBOR: {err}"))?,
     };
 
@@ -117,64 +310,27 @@ fn compile(args: Vec<String>) -> Result<(), String> {
         println!("sha256:{}", sha256_hex(&artifact));
     }
 
-    Ok(())
+    Ok(0)
 }
 
-fn plan(args: Vec<String>) -> Result<(), String> {
-    let mut input = None;
-    let mut output = None;
-    let mut stage = "physical".to_string();
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--stage" => {
-                index += 1;
-                stage = value_arg(&args, index, "--stage")?;
-                if !matches!(stage.as_str(), "physical" | "incremental") {
-                    return Err(format!(
-                        "unknown plan stage `{stage}`; expected `physical` or `incremental`"
-                    ));
-                }
-            }
-            "--out" | "-o" => {
-                index += 1;
-                output = Some(PathBuf::from(value_arg(&args, index, "--out")?));
-            }
-            value if value.starts_with('-') => {
-                return Err(format!("unknown option `{value}`\n\n{}", usage()));
-            }
-            value => {
-                if input.is_some() {
-                    return Err(format!("unexpected argument `{value}`\n\n{}", usage()));
-                }
-                input = Some(PathBuf::from(value));
-            }
-        }
-        index += 1;
-    }
-    let input = input.ok_or_else(usage)?;
+/// Prints how the incremental backend runs each query of a program.
+fn explain_plan(args: Vec<String>) -> Result<i32, String> {
+    let [input] = args.as_slice() else {
+        return Err(usage());
+    };
+    let input = PathBuf::from(input);
     let source = fs::read_to_string(&input)
         .map_err(|err| format!("failed to read `{}`: {err}", input.display()))?;
-    let compile = if stage == "incremental" {
-        compile_incremental_plan_debug_json
-    } else {
-        compile_physical_plan_debug_json
+    let ctx = LoweringContext {
+        policy_bundle_id: infer_bundle_id(&input),
+        version: "0.1.0".into(),
+        environment_id: "default".into(),
     };
-    let report = compile(
-        &source,
-        LoweringContext {
-            policy_bundle_id: infer_bundle_id(&input),
-            version: "0.1.0".into(),
-            environment_id: "default".into(),
-        },
-    )?;
-    if let Some(output) = output {
-        fs::write(&output, report)
-            .map_err(|err| format!("failed to write `{}`: {err}", output.display()))?;
-    } else {
-        println!("{}", String::from_utf8_lossy(&report));
-    }
-    Ok(())
+    let Some(compiled) = compile_or_report(&source, &input, ctx) else {
+        return Ok(1);
+    };
+    print!("{}", compiled.explain_plan());
+    Ok(0)
 }
 
 fn hash(args: Vec<String>) -> Result<(), String> {
@@ -222,9 +378,11 @@ fn infer_bundle_id(path: &Path) -> String {
 
 fn usage() -> String {
     r#"Usage:
-  sensys compile <path.sensys> [--format json|cbor] [--out compiled.json|compiled.sensysc] [--bundle-id id] [--version version] [--environment-id id] [--print-hash]
+  sensys compile <path.sensys> [--format json|cbor] [--out compiled.json|compiled.sensysc] [--bundle-id id] [--version version] [--environment-id id] [--print-hash] [--deny-warnings]
   sensys hash <artifact>
-  sensys plan <path.sensys> [--stage physical|incremental] [--out plan.json]
+  sensys explain-plan <path.sensys|artifact.json>
+  sensys check <path.sensys|artifact.json> [--format text|json]
+  sensys eval <path.sensys|artifact.json> <trace.jsonl>... [--env env.json] [--format text|json] [--max-examples n] [--backend reference|dbsp]
 
 Defaults:
   --format          json
@@ -233,8 +391,18 @@ Defaults:
   --environment-id  default
 
 Notes:
+  compile writes the core IR artifact (format sensys.core.v1).
   cbor output is canonical CBOR and requires --out.
-  plan compiles SENSYS 1 into an unstable physical-plan debug report; it does not execute events.
+  explain-plan prints what the incremental runtime keeps for each query; the wording is not stable.
+  errors are printed to stderr with the source line and suggestions; they exit 1.
+  compile prints policy warnings (dead, covered, never-passing, never-failing, conflicting or duplicate
+  policies; unguarded tools, unknown agents, unused lets) to stderr; with --deny-warnings it exits 1
+  and writes no artifact when there are any.
+  check prints only the warnings (text or json) and exits 2 when there are any.
+  eval replays recorded tool events (JSON Lines, one event per line, in recorded order; `run_id` names
+  the session) and reports each policy's outcomes. Proposed events are decided; completed and failed
+  events become history. --env gives the deployment's environment values as JSON; warnings that only
+  those values cause are printed to stderr.
 "#
     .trim()
     .to_string()

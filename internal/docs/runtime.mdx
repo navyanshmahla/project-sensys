@@ -1,0 +1,319 @@
+---
+title: "Runtime"
+description: "Sessions, decisions with explanations, malformed events, and batch mode over recorded traces."
+---
+
+# Runtime
+
+The runtime loads a compiled program and decides events against each
+session's history: proposed tool calls, and for programs with
+[context policies](/docs/context-policies), returned results and messages. It lives in `sensys-engine/src/runtime/`.
+
+This runtime takes whole events. The [runtime core](/docs/runtime-core) sits
+on top of it and builds them: steps, context, the decision model's answers.
+
+A decision is defined by the reference evaluator (see
+[Core IR](/docs/core-ir#semantics)). The runtime adds the session: it keeps
+the history, so a caller only sends the new event.
+
+<Note>
+The backend today is the **reference backend**: it keeps each session's whole
+log and runs the reference evaluator over it for every decision. It is
+correct and slow, and it is the specification the incremental backend is
+tested against.
+</Note>
+
+## Sessions
+
+A session is one run's event log. The caller names it; in a trace it is the
+event's `run_id`. Sessions never see each other's events.
+
+| Operation | What it does |
+|---|---|
+| `decide(session, event)` | Decides a proposed tool call against the session's log. Stores nothing. |
+| `append(session, event)` | Adds a completed or failed call to the end of the log, or refuses it and changes nothing. |
+| `close_session(session)` | Forgets the session. |
+
+Events are admitted in order: steps strictly increase, ids are unique,
+events fit the declared tool schemas, and they are not later than
+`MAX_LATENESS`. See
+[admission](/docs/core-ir#admission-and-malformed-events).
+
+- An event that cannot be appended is refused with the reasons.
+- A proposal that cannot follow the log is decided as **malformed**: the
+  `MALFORMED_EVENT` decision (BLOCK by default), with no policy run.
+
+Running several tool calls from one model response in order, and counting
+earlier ones as done, is the caller's job: decide one, append its result,
+decide the next.
+
+## What a decision returns
+
+```json
+{
+  "outputs": { "decision": "block" },
+  "rules": [
+    { "id": "cap", "outcome": "fail", "emitted": "block", "fault": null },
+    { "id": "gate", "outcome": "pass", "emitted": "allow", "fault": null }
+  ],
+  "malformed": [],
+  "explanation": {
+    "outputs": {
+      "decision": {
+        "value": "block",
+        "deciding": ["cap"],
+        "overridden": ["gate"],
+        "defaulted": false,
+        "conflict": true,
+        "reasons": [
+          { "rule": "cap", "outcome": "fail", "check": "spent + event.args.amount <= env.limit" }
+        ],
+        "message": "BLOCK by cap: failed `spent + event.args.amount <= env.limit`."
+      }
+    },
+    "notes": []
+  }
+}
+```
+
+- `deciding` lists the policies whose decision is the final one.
+  `overridden` lists those that applied but decided something else.
+- `defaulted` is true when no policy applied and `UNMATCHED_TOOL` decided.
+- `conflict` is true when the policies that applied did not agree. The
+  result is still the most severe decision; the flag only makes the
+  disagreement visible.
+- `reasons` says why, per deciding policy: the check that failed, the items
+  its queries found, and for a missing value which one and on which item.
+  `message` is the same as text, fit to hand back to the agent. See
+  [Reasons](/docs/context-policies#reasons).
+- `malformed` lists why the event was refused, for example
+  `{"reason": "step_not_increasing", "last": 4, "step": 4, "message": "…"}`.
+- `notes` holds remarks that never change the result. `unknown_agent` is
+  added when the program declares `AGENTS` and the event's agent is absent
+  or not listed.
+
+## Deployment environment
+
+Loading a program takes the deployment's `ENV` values as JSON:
+
+- they are checked against the `ENV` schema once: unknown fields and wrong
+  types are errors, and absent fields take their defaults;
+- the checker runs again with those values in place of `env` paths. This
+  finds what only the deployed values make impossible. For example,
+  `REQUIRE event.args.amount < env.limit` can never pass when the deployment
+  sets `limit` to 0. See [Policy Warnings](/docs/sensys-warnings).
+
+## Batch mode
+
+`sensys eval` replays recorded events through a program and reports what it
+would have decided. It needs no running agent, so every policy doubles as a
+test over past runs.
+
+```bash
+sensys eval policy.sensys traces/*.jsonl [--env env.json] [--format text|json] [--max-examples n] [--backend reference|dbsp]
+```
+
+The first argument is `.sensys` source or a compiled artifact (`sensys
+check` and `sensys explain-plan` take either too). A trace is JSON Lines:
+one event per line, in the order it was recorded. A proposed call is
+decided. Anything else is appended, and decided first when the program has a
+policy for events of its kind. A message is
+`{"kind": "message", "id", "step", "timestamp", "from", "text"}`.
+
+```json
+{"tool":"pay","step":1,"timestamp":1,"tool_call_id":"a1","run_id":"a","args":{"user":"u","amount":60}}
+{"tool":"pay","status":"completed","step":2,"timestamp":2,"tool_call_id":"a1","run_id":"a","args":{"user":"u","amount":60},"result":{}}
+{"tool":"pay","step":3,"timestamp":3,"tool_call_id":"a3","run_id":"a","args":{"user":"u","amount":50}}
+```
+
+- `status` is `proposed` (the default), `completed` or `failed`. Proposed
+  events are decided. Completed and failed events become history.
+- `run_id` names the session. Events without one share one session.
+  Sessions may interleave in a file.
+- `timestamp` is integer nanoseconds. Numbers are exact: `0.1` is 1/10.
+- A line that is not an event (bad JSON, no `step`) stops the replay with
+  an error naming the line.
+
+```text
+3 events, 1 sessions: 2 decided, 0 malformed, 1 appended, 0 rejected
+decision: allow 1, block 1
+1 decisions had rules that disagreed
+
+rule      n/a    pass    fail missing   error deciding
+cap         0       1       1       0       0        2
+gate        0       2       0       0       0        1
+
+cap did not pass, first at:
+  traces/a.jsonl:3 session a step 3 (fail)
+```
+
+For each policy the report counts its outcomes over the decided proposals,
+how often it was a deciding policy, and the first places it failed or
+faulted. Malformed proposals and rejected history events are counted and
+listed separately. Malformed proposals do not count towards any policy's
+outcomes, since no policy ran. `--format json` gives the same report as JSON.
+
+## The DBSP backend
+
+The reference backend rescans a session's whole log on every decision. The
+DBSP backend (`src/runtime/dbsp/`) keeps the rows each query reads, ready to
+look up. It decides exactly what the reference does: the same tests run
+against both, and a decision still ends in the reference evaluator.
+
+```bash
+cargo build --features dbsp                      # opt-in: see "Building" below
+sensys eval refunds.sensys traces/*.jsonl --backend dbsp
+```
+
+### What it keeps
+
+Every `FROM tool.COMPLETED` or `tool.FAILED` reads a **relation**: the
+admitted events of that tool and status. The backend stores each relation
+per session inside a [DBSP](https://docs.rs/dbsp) circuit. Appending an
+event is one DBSP transaction, and the circuit's output keeps plain lookup
+tables up to date. A decision only reads those tables.
+
+Two things make a decision cheap. Both are decided once, when the program is
+loaded (`dbsp/compile.rs`), and neither changes what a rule means: a row is
+skipped only when the evaluator would have dropped it without a fault.
+
+**Keys.** When a query's `WHERE` starts with `row.field == <something from
+the event or env>`, rows are filed under that field. A decision then reads
+only the rows with the same value.
+
+```sensys
+LET spent = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p
+  WHERE p.args.user == event.args.user        -- filed by args.user
+```
+
+- `row.field IN <a list from the event>` works the same, with one lookup
+  per item. It is how a context view reads only the items the event's
+  `context` lists. When the event has no list, every row is read.
+- Only the first condition counts. `AND` stops at a false left side, so a
+  row with a different key is plainly not a match. A later condition could
+  be hiding a fault in an earlier one.
+- Rows that have no value for the field are returned for every lookup, so a
+  MISSING they would cause still happens.
+- When the event side has no value, the query reads every row.
+- Queries with a `JOIN` are not keyed yet. They read every row of their
+  relations.
+
+**Windows.** Rows that no later decision can see are deleted.
+
+| Window | A row is deleted once |
+|---|---|
+| `WITHIN n STEPS` | it is `n` or more steps behind the session's last step |
+| `WITHIN <duration>` | its time is more than the duration plus `MAX_LATENESS` behind the newest time; never, when `MAX_LATENESS` is not set |
+| `BEFORE event.step`, or none | never |
+
+Queries that read the same rows share one relation, which keeps what the
+widest of them needs.
+
+**Running totals.** For a query that is only a key and aggregates, the
+backend keeps the answer itself, per key, and a decision reads it instead
+of the rows:
+
+```sensys
+LET spent = SELECT SUM(p.args.amount) FROM pay.COMPLETED AS p
+  WHERE p.args.user == event.args.user
+```
+
+- The shape: one `FROM`, one `WHERE` condition (the key), no window, no
+  `GROUP BY`, and only `COUNT()` and `SUM(row.field)`.
+- A total stands in for the rows only when no row could have faulted. That
+  is checked on the data at each decision: every row of the relation has a
+  key value, and every summed field under the key is a number. Otherwise the
+  rows decide, as before.
+- An aggregate opts in through `AggregateFn::given_totals`: its value from
+  the row count and the sum of its argument.
+
+### Cost
+
+One session, 1,000 users, two policies (a per-user sum over all history and
+a count over the last 20 steps), release build, an Apple M-series laptop:
+
+| History | Reference: decide | DBSP: decide | DBSP: append |
+|---|---|---|---|
+| 1,000 events | 2.3 ms | 12 µs | 19 µs |
+| 10,000 events | 17 ms | 12 µs | 19 µs |
+| 100,000 events | 182 ms | 12 µs | 18 µs |
+
+The sum is a running total, so a decision costs the same at any history
+size. Without running totals (a query with a second condition, say) a
+decision costs what the rows under the key cost: about 220 µs for 80 rows.
+
+Reproduce with
+`cargo test --release --features dbsp --lib -- --ignored --nocapture scaling`.
+
+### Checkpoints
+
+A runtime opened on a directory keeps its state there:
+
+```python
+runtime = compiled.runtime(env={...}, store="state/refunds")   # implies dbsp
+runtime.append(session, event)
+runtime.checkpoint()            # everything so far is on disk
+```
+
+```rust
+let mut runtime = Runtime::open_stored(&program, &environment, dir)?;
+runtime.checkpoint()?;
+```
+
+- Opening a directory that has a checkpoint continues from it: every
+  session's rows, its last step, its newest time and the ids it has seen.
+- A checkpoint is all or nothing. What was appended after the last one is
+  gone after a restart, and the caller appends those events again. A crash
+  during `checkpoint()` leaves the previous checkpoint in place.
+- Each checkpoint replaces the one before it.
+- The directory belongs to one program. Opening it with a different program
+  (a different artifact hash) or an engine with another store format is an
+  error, and nothing is touched. The environment is not part of the state
+  and may change between runs.
+- One process at a time may have a directory open.
+
+Layout (`dbsp/storage.rs`):
+
+```text
+state/refunds/dbsp/             DBSP's own storage: the rows of every relation
+state/refunds/checkpoint.json   which DBSP checkpoint is current, the program's
+                                hash, and each session's last step, newest
+                                time and seen ids
+```
+
+`checkpoint.json` is replaced with one rename after DBSP has written its
+part, and that rename is what makes the new checkpoint the current one.
+Lookup tables and running totals are not stored. They are rebuilt on open
+from the rows DBSP restores.
+
+Limits today:
+
+- A failed write to DBSP's storage during an append stops the process (it
+  panics). Restart from the last checkpoint.
+- Every id a session has seen is kept until the session is closed, in
+  memory and in `checkpoint.json`.
+
+### Building
+
+- **Opt-in.** DBSP brings in about 460 crates and roughly two minutes of
+  clean compile time. The compiler, the checker, the reference backend and
+  the default Python package build without it. Without the feature,
+  `--backend dbsp` is an error that says so.
+- **Toolchain.** DBSP needs Rust 1.96.1 or newer, and rustc 1.98.1 crashes
+  while compiling it. `rust-toolchain.toml` pins the repo to 1.100.1.
+- **Values as bytes.** DBSP stores rows with rkyv, which cannot hold our big
+  rationals. `dbsp/data.rs` writes each value in a canonical byte form: two
+  values are equal exactly when their bytes are equal, so the bytes work as
+  keys. Byte order is not value order; anything that needs value order
+  decodes first.
+- **One worker thread.** A transaction carries one event, and more workers
+  only add hand-off cost (about 100 µs per append with four).
+
+Not built yet: running results for windows, `MIN`/`MAX`, `LATEST` and joins
+(those read their rows).
+
+## From Python
+
+See the [Python SDK](/docs/python-sdk#sessions-and-traces):
+`compiled.runtime(env=)`, `runtime.session(id)`, and
+`compiled.eval_traces(paths)`.

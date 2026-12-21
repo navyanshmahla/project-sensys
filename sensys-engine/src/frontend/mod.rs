@@ -1,14 +1,15 @@
 pub mod ast;
-mod lower;
+mod core;
+pub(crate) mod lower_core;
 mod parser;
 mod semantic;
 
-pub use lower::*;
+pub(crate) use self::core::{compile_sensys_core, compile_sensys_core_diagnostics};
+pub use lower_core::{LowerError, LoweringContext};
 pub use parser::*;
 pub use semantic::*;
 
-use crate::diagnostic::ParseError;
-use crate::policy_ir::CompiledPolicyProgramIr;
+use crate::diagnostic::{Diagnostic, ParseError};
 use std::fmt;
 
 #[derive(Debug)]
@@ -44,11 +45,13 @@ impl From<LowerError> for CompileError {
     }
 }
 
-pub fn compile_sensys_source(
-    source: &str,
-    ctx: LoweringContext,
-) -> Result<CompiledPolicyProgramIr, CompileError> {
-    let ast = parse_sensys(source)?;
-    let validated = validate_sensys(ast)?;
-    Ok(lower_sensys(validated, ctx)?)
+impl CompileError {
+    /// The error as a renderable diagnostic.
+    pub fn diagnostic(&self) -> Diagnostic {
+        match self {
+            Self::Parse(e) => e.clone().into(),
+            Self::Semantic(e) => e.clone().into(),
+            Self::Lower(e) => e.clone().into(),
+        }
+    }
 }

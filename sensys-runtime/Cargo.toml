@@ -1,0 +1,28 @@
+[package]
+name = "sensys-runtime"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "SenSys runtime core: sessions, context tracking, the decision model and applied decisions, on top of the SenSys engine."
+
+[lib]
+name = "sensys_runtime"
+path = "src/lib.rs"
+
+[dependencies]
+hex = "0.4"
+sensys-engine = { path = "../sensys-engine" }
+# As the engine: a JSON number keeps its own text.
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+sha2 = "0.10"
+# The blocking client for the decisions API (`http.rs`).
+ureq = { version = "2", optional = true }
+
+[features]
+default = ["http"]
+http = ["dep:ureq"]
+# The engine's incremental backend (`backend: "dbsp"`, stores).
+dbsp = ["sensys-engine/dbsp"]
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,11 +1,11 @@
 # sensys-sdk
 
-SDKs and framework adapters for integrating SenSys with agent runtimes.
+SDKs for SenSys.
 
-Planned scope:
+- `python/`: the `sensys` Python package. Write policies in Python, compile
+  them to core IR, check them and evaluate decisions
+  (`internal/docs/python-sdk.mdx`), and put an agent under a program by
+  wrapping its chat-completions client, `s.wrap(client, compiled)`
+  (`internal/docs/client-wrapper.mdx`).
 
-- pre-tool-call hook adapters
-- tool-call event builders (proposed, completed, failed)
-- run history adapters
-- enforcement result handling
-
+Planned: a gateway, for agents that are not in Python.

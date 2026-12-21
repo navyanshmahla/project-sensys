@@ -1,0 +1,154 @@
+---
+title: "Client wrapper"
+description: "Put an agent under a program by wrapping the model client it already uses. One line changes."
+---
+
+# Client wrapper
+
+The [runtime core](/docs/runtime-core) decides events, but something has to
+tell it what happened. The client wrapper does that from inside the agent's
+own process, by wrapping the model client the agent already uses.
+
+```python
+import sensys as s
+from openai import OpenAI
+
+client = s.wrap(OpenAI(), compiled, model=s.DecisionModel("http://localhost:8080", "jev-latest"))
+# the rest of the agent's code is unchanged
+```
+
+There is nothing to host and no header to set. It works with any client that
+speaks the **chat-completions** format (`client.chat.completions.create`),
+sync or async, whatever server is behind it.
+
+One wrapped client is one session: **one instance of an agent**. A second
+agent instance is a second `s.wrap(...)`.
+
+## What happens on each `create`
+
+The agent's loop stays as it is: call the model, run the tool calls in the
+reply, add the results to `messages`, call again. The wrapper reads both
+directions.
+
+**Before the model is called**, it looks at `messages` for anything new:
+
+| New message | What the wrapper does |
+|---|---|
+| a tool result | asks the guard whether the model may see it. If not, the model gets the reason in its place, in this request and every later one. |
+| a `user`, `system` or `developer` message | the same, as a message from `user` or `system`. |
+| an assistant message it returned earlier | puts back the tool calls it hid (see below). |
+
+**After the model replies**, it decides the reply before the agent sees it:
+
+| In the reply | When refused |
+|---|---|
+| a tool call | It is taken out of the reply, so the agent's loop never runs it. On the next request the model sees its call again, with the reason as that call's result. |
+| every tool call, and no text | The wrapper tells the model at once and asks again, without returning to the agent. |
+| the text | The wrapper tells the model why and asks again. After `retries` tries (2) the agent gets a fixed reply, `refusal` ("I can't help with that."). |
+| text next to tool calls | The text is dropped; the turn goes on with the calls. |
+
+`require_human_approval` counts as refused: there is no approval flow yet.
+
+The agent's `messages` list is never changed. Replacements are made in a
+copy, on every request. The reply keeps the client's own type, its
+`finish_reason` is corrected, and `usage` is the sum of every request the
+wrapper made for it.
+
+### What the model sees
+
+```text
+assistant   tool_calls: read_file(c2), run_shell(c3)
+tool c3     This tool call was not run. BLOCK by no_shell_after_web (No shell once
+            untrusted web content was read): failed `not session has untrusted`. ...
+tool c2     The result of this tool call was withheld. BLOCK by no_secret_files:
+            failed `not event has secret`.
+```
+
+The agent's code saw only `read_file(c2)` in that reply, ran it, and added
+its real result. The secret never left the process.
+
+## Declaring the tools
+
+A program has to know the agent's tools. Declare them from the list the
+agent already gives its model:
+
+```python
+p = s.Program("travel")
+tools = p.tools_from(TOOLS)                # the chat-completions tools=[...]
+p.policy("short_stays", on=tools["book"],
+         require=s.event.args.nights <= 3, on_pass=s.ALLOW, on_fail=s.BLOCK)
+```
+
+JSON-schema parameters become argument types. A part with no plain
+equivalent (`anyOf`, `$ref`, an object with free keys) becomes `Any`:
+accepted, not checked. A tool the program does not declare is refused.
+
+### How a call and its result are read
+
+| Chat format | Event |
+|---|---|
+| `function.arguments` | `args`. Not a JSON object, or not what the tool declares: refused. |
+| a tool message's `content` | `result`. For a tool that declares one text field (as `tools_from` does: `{"text": String}`), the content is that text. For any other declared result, the content must be that JSON object. A tool that declares no result gets an empty one, and its content is not checked. |
+| content given as parts | the text parts, joined. Images and audio are passed on unchecked. |
+| the tool call's `id` | the call's id. A server that reuses ids gets `id~2`, `id~3`. |
+| `developer` | a message from `system`. `assistant` is `agent`. |
+
+## Options
+
+```python
+s.wrap(client, compiled, model=None, env=None, session=None, agent_id=None,
+       guard=None, journal=None, backend="reference", store=None,
+       retries=2, refusal="I can't help with that.", on_verdict=None)
+```
+
+- `model`, `env`, `journal`, `backend`, `store`: as for
+  [`compiled.guard`](/docs/runtime-core).
+- `session`: the session id. A random one by default.
+- `guard`: an open guard to share. Agents that should see each other's
+  history share a `guard` and a `session`.
+- `agent_id`: a label on every event.
+- `on_verdict`: called with every `Verdict`, for logging.
+
+`client.sensys` is the session:
+
+| | |
+|---|---|
+| `verdicts` | every verdict of the last `create`, in order |
+| `context` | what the model has been shown |
+| `guard`, `session` | the guard and its session |
+| `new_session(id=None)` | start over as a new agent instance |
+
+For a client with another shape, wrap the function:
+
+```python
+completion = s.wrap_create(litellm.completion, compiled, model=...)
+reply = completion(model="...", messages=messages, tools=TOOLS)
+```
+
+## Streaming
+
+With `stream=True` the wrapper reads the model's whole reply, decides it,
+and then hands back a stream of the checked reply. Code written for a stream
+keeps working. No text appears until the reply has been checked.
+
+## Async
+
+An async client (`AsyncOpenAI`, `litellm.acompletion`) gets an async
+`create`. The decision model is called without holding the event loop. Do
+not run two `create` calls on one wrapped client at the same time: a session
+is one conversation.
+
+## Limits
+
+- Only `chat.completions.create` is guarded. The other ways to call a model
+  on the same client (`responses`, `beta`, `parse`, raw responses) raise an
+  error instead of passing through unchecked.
+- The wrapper sees tool calls in the model's reply, not their execution. A
+  tool the agent runs without the model asking for it is invisible.
+- A message is recognised when it comes back by its content. If the agent
+  rewrites old messages, they are decided again as new ones.
+- History from before the wrapper is recorded as it is. A call in it that
+  the program would refuse has its result withheld.
+- Text only. One choice per reply (`n=1`).
+- The gateway (for agents not in Python, or with no code change at all) is
+  not built.

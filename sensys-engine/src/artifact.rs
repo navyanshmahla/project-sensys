@@ -53,11 +53,13 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{compile_sensys_source, CompiledPolicyProgramIr, LoweringContext};
+    use crate::core_ir::ir::CoreProgram;
+    use crate::frontend::compile_sensys_core;
+    use crate::LoweringContext;
     use serde_json::Value;
 
-    fn program() -> CompiledPolicyProgramIr {
-        compile_sensys_source(
+    fn program() -> CoreProgram {
+        compile_sensys_core(
             "SENSYS 1 TOOL send_refund { ARGS { case_id: string } RESULT {} }",
             LoweringContext {
                 policy_bundle_id: "bundle".to_string(),
@@ -73,15 +75,16 @@ mod tests {
         let bytes = to_debug_json(&program()).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
 
-        assert_eq!(value["bundle"]["policy_bundle_id"], "bundle");
+        assert_eq!(value["id"], "bundle");
     }
 
     #[test]
     fn schema_fields_serialize_type_key_not_ty() {
         let bytes = to_debug_json(&program()).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
-        let field = &value["tool_registry"][0]["args"][0];
+        let field = &value["event_kinds"][0]["variants"][0]["fields"][0];
 
+        assert_eq!(field["name"], "args");
         assert!(field.get("type").is_some());
         assert!(field.get("ty").is_none());
     }
@@ -97,7 +100,7 @@ mod tests {
     #[test]
     fn canonical_cbor_round_trips() {
         let bytes = to_canonical_cbor(&program()).unwrap();
-        let decoded: CompiledPolicyProgramIr = cbor2::de::from_slice(&bytes).unwrap();
+        let decoded: CoreProgram = cbor2::de::from_slice(&bytes).unwrap();
 
         assert_eq!(decoded, program());
     }

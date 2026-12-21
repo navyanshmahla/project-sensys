@@ -1,0 +1,115 @@
+//! Test-only reference semantics for valid programs.
+//!
+//! Evaluation is lazy: only values a consumer demands are computed, and only
+//! demanded values can produce MISSING or ERROR. `binding EXISTS` evaluates the
+//! row-determining stages (sources, scope, joins, WHERE, grouping, HAVING) and
+//! never the ordering keys or the SELECT projection.
+//!
+//! It walks the logical plan directly, never calling a
+//! runtime, and is checked against the core IR evaluator (`core_ir/eval`),
+//! which defines semantics.
+//! Inputs are already decoded/validated: schema defaults, RFC3339 parsing and
+//! trace admission are outside this oracle. Timestamps are exact nanoseconds.
+//! Every decision starts fresh policy-local lazy binding caches. The cache
+//! snapshots include only demanded bindings, including failed evaluations.
+
+mod plan;
+
+pub(crate) use crate::core_ir::value::{self, EvalResult, Exact, Fault, Outcome, Value};
+pub(crate) use plan::{evaluate_plan, evaluate_plan_binding, evaluate_plan_with_metrics};
+
+use crate::core_ir::ir::DecisionIr;
+use num_bigint::BigInt;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EventStatus {
+    Proposed,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Event {
+    pub tool: String,
+    pub status: EventStatus,
+    pub step: u64,
+    pub timestamp: BigInt,
+    pub tool_call_id: String,
+    /// Event fields (args, result, error, metadata, etc.). Core fields and
+    /// metadata.timestamp are overwritten by the typed fields above.
+    pub payload: BTreeMap<String, Value>,
+}
+
+impl Event {
+    pub fn value(&self) -> Value {
+        use crate::core_ir::tools::{event_value, ToolStatus};
+        let status = match self.status {
+            EventStatus::Proposed => ToolStatus::Proposed,
+            EventStatus::Completed => ToolStatus::Completed,
+            EventStatus::Failed => ToolStatus::Failed,
+        };
+        event_value(&self.tool, status, self.step, &self.timestamp, &self.tool_call_id, &self.payload)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Input {
+    pub event: Event,
+    pub history: Vec<Event>,
+    pub environment: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PolicyEvaluation {
+    pub policy_id: String,
+    pub outcome: Outcome,
+    pub decision: Option<DecisionIr>,
+    pub fault: Option<Fault>,
+    pub binding_values: BTreeMap<String, EvalResult<Value>>,
+    /// Bindings only ever asked `EXISTS`; their values were never computed.
+    pub binding_presence: BTreeMap<String, EvalResult<bool>>,
+    pub binding_evaluations: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Evaluation {
+    /// Source order, including policies which are not applicable.
+    pub policies: Vec<PolicyEvaluation>,
+    pub decision: DecisionIr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BindingEvaluation {
+    pub value: EvalResult<Value>,
+    pub binding_values: BTreeMap<String, EvalResult<Value>>,
+    pub binding_presence: BTreeMap<String, EvalResult<bool>>,
+    pub binding_evaluations: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TopKMetrics {
+    pub rows_examined: usize,
+    pub key_evaluations: usize,
+    pub peak_retained_rows: usize,
+}
+
+/// Separate from semantic results so instrumentation cannot affect oracle
+/// equality. Keys are (policy ID, plan node ID).
+pub(crate) type PlanMetrics = BTreeMap<(String, u32), TopKMetrics>;
+
+fn error(message: &str) -> Fault {
+    Fault::Error(message.into())
+}
+
+fn severity(decision: DecisionIr) -> u8 {
+    match decision {
+        DecisionIr::Allow => 0,
+        DecisionIr::Warn => 1,
+        DecisionIr::RequireHumanApproval => 2,
+        DecisionIr::Block => 3,
+    }
+}
+
+#[cfg(test)]
+mod tests;

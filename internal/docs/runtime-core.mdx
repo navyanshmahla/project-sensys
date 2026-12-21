@@ -1,0 +1,223 @@
+---
+title: "Runtime core"
+description: "The guard: sessions, context tracking, the decision model and applied decisions, as a library any proxy, gateway or SDK can use."
+---
+
+# Runtime core
+
+The engine decides one event against a session's history. It expects its
+caller to build that event: number the steps, remember a call's arguments
+until its result, say what is in the model's context, ask the decision model
+and write its answers on the event, and mark a refused result as withheld.
+
+The **runtime core** does that work once. It is the crate `sensys-runtime/`,
+and its main type is `Guard`. It is a library: no server, no proxy, no
+provider wire format. A host (a proxy, a gateway, an SDK wrapper) tells it
+what happened and acts on the verdict. The first such host is the
+[client wrapper](/docs/client-wrapper).
+
+```text
+host ──► Guard ──► decision model (HTTP)        asks the program's questions
+            │
+            └────► engine (sensys-engine)        decides, keeps the history
+```
+
+The engine still runs no model. The guard calls it, and the answers reach a
+policy as stored facts on the event (see
+[Context policies](/docs/context-policies#the-contract-with-a-model)).
+
+## The three calls
+
+```python
+guard = compiled.guard(
+    env={...},
+    model=s.DecisionModel("http://localhost:8080", "jev-latest", api_key=...),
+    journal="journal.jsonl",
+)
+run = guard.session("run-42")
+
+v = run.call("send_email", {"to": "a@b.c", "body": "hi"}, id="c1")
+if v.allowed:
+    v = run.result("c1", send_email(...))
+v = run.message("agent", "Your refund is on its way.")
+run.message("user", "thanks")
+```
+
+| Call | Question | When not allowed |
+|---|---|---|
+| `call(tool, args, id=)` | may this tool call run | do not run it; give `v.reason` to the model |
+| `result(id, result)` / `failed(id, error)` | may the model see this result | show `v.reason` instead; the result is kept as withheld |
+| `message(sender, text)` | may this message be delivered | do not deliver it; it is not kept |
+
+A `Verdict`:
+
+| Field | Meaning |
+|---|---|
+| `decision` | `allow`, `warn`, `require_human_approval` or `block` |
+| `allowed` | go on (allow or warn) |
+| `held` | not allowed until a person approves; the guard has no approval flow yet |
+| `reason`, `reasons` | why, as text and as data ([Reasons](/docs/context-policies#reasons)) |
+| `unanswered` | questions the decision model did not answer, and the error |
+| `malformed` | why the event itself was refused (unknown tool, wrong argument type) |
+| `stored`, `withheld` | whether it is in the history, and whether the model must not see it |
+| `decided` | false when no policy is written for this kind of event: it was only recorded |
+| `event`, `raw` | the event as the engine got it, and the engine's whole decision |
+
+Wrong use raises an error instead: a result for a call that was never
+proposed, a second call with an id still waiting, a message in a program
+without messages.
+
+## What the guard does
+
+| Job | How |
+|---|---|
+| Steps and time | a counter per session; the time from the clock, or `timestamp=`. Time never goes back. |
+| Calls | remembers each proposed call's tool and arguments by id until its result |
+| Context | see below |
+| Questions | asks the decision model what the program needs for this event, and writes `judgments` |
+| Decide | the engine, when some policy is written for that kind of event |
+| Apply | a refused result is appended with `withheld: true`; a refused message is not appended |
+| Record | the journal |
+
+It writes only the fields the program declares. A plain tool-call program
+gets plain events, and its results are recorded without being decided.
+
+### Context
+
+A session is one instance of an agent. The guard keeps the list of what
+that agent's model has been shown: results that were not withheld and
+messages that were delivered, oldest first (`run.context`). It writes that
+list as `context` on each decided event.
+
+Nothing leaves the list. Once something has entered the context it counts
+as in the context for as long as the session lives, whatever the host later
+trims or summarises. The guard does not model compaction. A new agent
+instance is a new session, and starts empty.
+
+Under the guard, `s.context.has(mark)` and `s.session.has(mark)` therefore
+give the same answer. They differ only for a caller that feeds the engine
+directly and lists the context itself.
+
+### Calls in parallel
+
+The guard decides one call at a time. When a model returns several calls,
+decide and run them in the order it gave them: `call`, run, `result`, then
+the next. A call that is refused goes back to the model as an error.
+
+## The decision model
+
+A program's marks with `ask=` are questions for a decision model. The guard
+asks it over a **decisions API**, the interface System 1 decision models are
+served behind: one request per piece of content, a probability per question.
+
+```json
+POST {base_url}/v1/systemone          Authorization: Bearer {api_key}
+{"model": "jev-latest",
+ "state": "our floor price is 40",
+ "questions": {"internal_pricing": {"type": "noul",
+     "instructions": "You check content handled by a support agent.\n\nDoes this contain internal pricing?"}}}
+
+{"answers": {"internal_pricing": {"type": "noul", "noul": 0.97}}}
+```
+
+- **State.** The event's content: `args` of a call, `result` of a result,
+  `error` of a failed call, `text` of a message. A string is sent as is,
+  anything else as JSON with sorted keys.
+- **Questions.** Only those the program reads on that kind of event
+  (`compiled.judgments`). An event that needs none makes no request.
+- **System prompt.** The API has no system field. The prompt set with
+  `p.decision_model(system=)` or `mark(system=)` goes in front of the
+  question.
+- **Answer.** `noul` is the probability of yes, `p`. It is stored as
+  `{"answer": p >= 0.5, "score": max(p, 1 - p)}`: the answer, and how sure
+  the model is of it. So `min_score=0.9` on a mark means "yes with
+  `p >= 0.9`".
+- **Cache.** The same question about the same content is asked once.
+
+```python
+s.DecisionModel(base_url, model, api_key=None, path="/v1/systemone",
+                retries=2, timeout=10.0, max_state_chars=None)
+```
+
+- `path`: some servers use `/v1/decisions`.
+- `max_state_chars`: the longest content the model takes. Longer content is
+  asked about in overlapping pieces, and the most-yes piece answers.
+
+`model` can also be a Python callable
+`(state, questions) -> {name: probability}`, for tests or a model with
+another interface. In Rust it is the `Judge` trait.
+
+### When the model does not answer
+
+A failed request is tried again when that may help (no connection, a
+timeout, HTTP 429 or 5xx), up to `retries` times and all within `timeout`.
+After that the question has no answer:
+
+- it is left off the event, so a policy that reads it is MISSING and takes
+  its `on_missing` decision (BLOCK unless set);
+- `verdict.unanswered` lists it with the error, and the reason ends with
+  `The decision model did not answer `internal_pricing`: HTTP 503.`
+
+No answer is never read as "no". A failure is not cached.
+
+<Warning>
+An item stored without an answer stays unanswered. While it is in the
+context, a policy that asks about it is MISSING. By default that blocks, and
+a result whose own policy needed the answer is withheld, so it never enters
+the context. If you set `on_missing=ALLOW`, think about what follows.
+</Warning>
+
+## Journal
+
+With `journal=`, every event and verdict is appended to a file, one JSON
+line each:
+
+```json
+{"seq": 3, "session": "run-42", "program": "sha256:…", "event": {…},
+ "decided": true, "decision": "block", "stored": false, "withheld": false,
+ "unanswered": [], "prev": "sha256:…", "hash": "sha256:…"}
+```
+
+- `event` is exactly what the engine got, with the model's answers on it.
+- Each line holds the hash of the one before. `s.verify_journal(path)` finds
+  a changed, removed, forged or reordered line. Keep `s.journal_head(path)`
+  somewhere else to also catch a journal cut short.
+- `s.replay_journal(compiled, path)` decides every event again with the
+  engine alone and lists any decision that comes out different. The model
+  is not called: its answers are stored. This is how a past decision is
+  audited, and how a changed program is tried on real traffic.
+
+## Restart
+
+`compiled.guard(store="dir")` keeps state on disk (it uses the DBSP
+backend). `guard.checkpoint()` saves the engine's store and the guard's own
+state: steps, waiting calls, context. Opening the same directory continues
+from the last checkpoint. What came after it is gone.
+
+## For a host that does its own I/O
+
+Every call is two halves with no I/O between them (Rust):
+
+```rust
+let pending = guard.prepare(session, input, options)?;   // changes nothing
+// pending.state, pending.questions: ask the model however you like
+let verdict = guard.commit(pending, answers)?;
+```
+
+An async gateway prepares, awaits its own model client without holding the
+guard, then commits. `Guard::submit` is the two halves with the built-in
+`Judge` in between.
+
+From Python, async code uses `acall`, `aresult`, `afailed` and `amessage`:
+the same calls, which do not hold the event loop while the decision model
+answers. The model may then be an `async def` callable.
+
+## Not built
+
+- The proxy or gateway. The [client wrapper](/docs/client-wrapper) feeds
+  the guard from inside a Python agent instead.
+- Approvals. `held` is reported; nothing resumes a held call.
+- Asking the model again about an item that was stored unanswered.
+- One session shared by several processes.
+- Compaction. What entered the context stays counted for the session.
+- Streamed messages, and redacting part of a result.

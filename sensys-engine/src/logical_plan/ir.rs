@@ -1,9 +1,70 @@
-use crate::policy_ir::{
-    AggregateIr, BinaryOpIr, CollectionQuantifierIr, DecisionIr, EnvironmentSchemaIr,
-    HistoricalStatusIr, LiteralIr, OrderDirectionIr, PathRootIr, RuntimeDefaultsIr, StableKeyIr,
-    ToolSchemaIr, TypeIr, UnaryOpIr,
+use crate::core_ir::ir::{
+    BinaryOpIr, CollectionQuantifierIr, DecisionIr, FieldSchemaIr, LiteralIr, OrderDirectionIr,
+    TypeIr, UnaryOpIr,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+// Catalog and enum types the logical plan shares with the front end and core IR.
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSchemaIr {
+    pub name: String,
+    pub args: Vec<FieldSchemaIr>,
+    pub result: Vec<FieldSchemaIr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentSchemaIr {
+    pub fields: Vec<FieldSchemaIr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeDefaultsIr {
+    pub unmatched_tool: DecisionIr,
+    pub malformed_event: DecisionIr,
+    pub missing_value: DecisionIr,
+    pub evaluation_error: DecisionIr,
+    /// Allowed lateness in nanoseconds: an event or proposal whose timestamp
+    /// is more than this behind the newest admitted timestamp is malformed.
+    /// `None` is unbounded. Omitted from the artifact when `None`, so bundles
+    /// without it keep their hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lateness: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoricalStatusIr {
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StableKeyIr {
+    Step,
+    ToolCallId,
+    BindingPosition,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "name", rename_all = "snake_case")]
+pub enum PathRootIr {
+    Event,
+    Environment,
+    Alias(String),
+    Binding(String),
+    Variable(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AggregateIr {
+    Count,
+    Sum,
+    Min,
+    Max,
+}
 
 pub(crate) const LOGICAL_PLAN_VERSION: u32 = 1;
 

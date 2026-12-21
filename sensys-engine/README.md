@@ -6,13 +6,16 @@ Implemented:
 
 - `.sensys` lexer and parser (`src/frontend/`)
 - semantic validation against tool, environment and agent schemas
-- lowering to PolicyIR, the canonical artifact (`src/policy_ir.rs`)
-- logical planning, rule-based optimization, incremental and physical planning
-- a test-only physical-plan executor with model-based and scaling tests
+- lowering to core IR, the canonical artifact (`src/core_ir/`), with an
+  extension registry for outputs, aggregates and functions
+- a contradiction checker (`src/check/`)
+- the runtime (`src/runtime/`): sessions, batch replay of traces, and two
+  backends that decide the same: a reference one, and an incremental one on
+  DBSP with checkpoints (cargo feature `dbsp`)
 
 Planned:
 
-- the production runtime that admits events and decides proposals
+- the gateway that puts the runtime in front of an agent's tool calls
 
 CLI:
 

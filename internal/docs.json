@@ -18,9 +18,14 @@
             "pages": [
               "docs/index",
               "docs/sensys-syntax",
+              "docs/sensys-warnings",
               "docs/sensys-examples",
-              "docs/policy-ir",
-              "docs/physical-benchmarks",
+              "docs/core-ir",
+              "docs/python-sdk",
+              "docs/context-policies",
+              "docs/runtime",
+              "docs/runtime-core",
+              "docs/client-wrapper",
               "docs/testing/strategy",
               "docs/testing/mutation-testing",
               "docs/ai-agents"
