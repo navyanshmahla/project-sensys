@@ -60,6 +60,8 @@ def plain(value):
         return {k: plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [plain(v) for v in value]
+    if hasattr(value, "__dict__") and not isinstance(value, type):
+        return {k: plain(v) for k, v in vars(value).items() if not k.startswith("_")}
     return value
 
 
