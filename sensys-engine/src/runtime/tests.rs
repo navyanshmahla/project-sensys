@@ -529,6 +529,24 @@ fn judged_program() -> String {
 }
 
 #[test]
+fn a_program_says_what_it_expects_of_its_events() {
+    let shape: Json = serde_json::from_str(&api::shape(&judged_program()).unwrap()).unwrap();
+    assert_eq!(shape["tools"], json!(["read", "send"]));
+    assert_eq!(shape["messages"], true);
+    assert_eq!(shape["fields"]["tool_proposed"], json!(["context", "judgments"]));
+    assert_eq!(shape["fields"]["tool_completed"], json!(["withheld", "context", "judgments"]));
+    assert_eq!(shape["fields"]["tool_failed"], json!(["judgments"]));
+    assert_eq!(shape["fields"]["message"], json!(["context", "judgments"]));
+    assert!(shape["hash"].as_str().unwrap().starts_with("sha256:"));
+    assert_eq!(shape["decides"], json!(["message", "tool_proposed"]));
+    let plain: Json = serde_json::from_str(&api::shape(&program(SOURCE)).unwrap()).unwrap();
+    assert_eq!(plain["messages"], false);
+    assert_eq!(plain["fields"], json!({"tool_proposed": [], "tool_completed": [], "tool_failed": []}));
+    assert_eq!(plain["tools"], json!(["pay", "ping"]));
+    assert_eq!(plain["decides"], json!(["tool_proposed"]));
+}
+
+#[test]
 fn a_program_lists_where_each_question_must_be_answered() {
     let demands: Json = serde_json::from_str(&api::judgments(&judged_program()).unwrap()).unwrap();
     assert_eq!(

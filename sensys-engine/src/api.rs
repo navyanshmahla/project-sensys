@@ -159,6 +159,38 @@ pub fn judgments(program: &str) -> ApiResult {
     Ok(serde_json::to_string(&demands(&load(program)?)).expect("demands serialize"))
 }
 
+/// What a program expects of the events it is given, for a host that
+/// builds them: `{id, hash, tools: [name], messages, fields: {kind:
+/// [name]}, decides: [kind]}`. `hash` is the SHA-256 of the canonical
+/// artifact. `fields` lists, per event kind, which of the optional facts
+/// the program declares: `withheld`, `context`, `judgments`. A host writes
+/// only those. `decides` lists the kinds some rule triggers on: an event of
+/// another kind has nothing to decide it and is only recorded.
+pub fn shape(program: &str) -> ApiResult {
+    let program = load(program)?;
+    let optional = ["withheld", crate::core_ir::judgments::CONTEXT, crate::core_ir::judgments::JUDGMENTS];
+    let mut fields = serde_json::Map::new();
+    let mut tools: Vec<&str> = Vec::new();
+    for kind in &program.event_kinds {
+        let declared: Vec<&str> =
+            kind.fields.iter().map(|f| f.name.as_str()).filter(|name| optional.contains(name)).collect();
+        fields.insert(kind.name.clone(), json!(declared));
+        if kind.name == crate::core_ir::tools::PROPOSED {
+            tools = kind.variants.iter().map(|v| v.key.as_str()).collect();
+        }
+    }
+    let bytes = crate::Compiled(program.clone()).to_cbor().map_err(|e| message(e.to_string()))?;
+    Ok(json!({
+        "id": program.id,
+        "hash": format!("sha256:{}", crate::artifact::sha256_hex(&bytes)),
+        "tools": tools,
+        "messages": program.event_kinds.iter().any(|k| k.name == MESSAGE),
+        "fields": fields,
+        "decides": program.rules.iter().map(|r| r.trigger.kind.as_str()).collect::<std::collections::BTreeSet<_>>(),
+    })
+    .to_string())
+}
+
 /// Compile-time warnings: the `CheckReport`, plus its `text`.
 pub fn check(program: &str) -> ApiResult {
     let report = crate::check::check_core(&load(program)?, &Registry::builtin());
