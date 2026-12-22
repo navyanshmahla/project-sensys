@@ -3,15 +3,30 @@
 > **This repo is still under development and is mostly concept work at this point!**
 > Expect things to change or break.
 
-**Rules for AI agents that depend on what the agent has seen.**
+**Guardrails that know what your agent has seen.**
 
-Most guardrails look at one tool call at a time. SenSys also keeps track of
-what is in the agent's context, and lets you write rules on it. That covers
-three things:
+An agent changes the moment something lands in its context. Before it reads
+a web page, `run_shell` is a tool. After, it is a way for a stranger's text
+to run commands on your machine. Before it opens the pricing sheet,
+`send_email` is harmless. After, it is a leak.
+
+Guardrails that check one tool call at a time can't tell those apart. The
+call looks the same; what changed is what the agent knows.
+
+SenSys tracks what has entered the agent's context and lets you write rules
+on it. Not a longer system prompt asking the model to behave: the rules are
+enforced outside the model, on three things.
 
 - **What the agent does.** No shell commands once it has read a web page.
 - **What the agent gets to see.** A file with an API key in it never reaches the model.
 - **What the agent says.** Once internal pricing is in its context, it can't talk about pricing.
+
+Why it is worth a look:
+
+- **One line to adopt.** Wrap the model client you already use. No gateway, no rewrite of your agent.
+- **Same events, same decision.** Rules are evaluated exactly by a Rust engine, not guessed by another LLM.
+- **The agent is told why.** Every block carries a reason that goes back to the model, so it changes course instead of getting stuck.
+- **You can prove what happened.** Every decision lands in a hash-chained journal and can be replayed.
 
 You write the rules in Python:
 
@@ -46,9 +61,6 @@ Putting an agent under the rules is one line around the client it already uses:
 ```python
 client = s.wrap(OpenAI(), p.compile(), model=s.DecisionModel(...))
 ```
-
-Every block comes with a reason, and the reason goes back to the model so it
-can change course.
 
 ## How it works
 
