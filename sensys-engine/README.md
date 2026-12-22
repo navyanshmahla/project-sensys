@@ -21,6 +21,8 @@ CLI:
 
 ```bash
 cargo run --bin sensys -- compile policy.sensys [--format json|cbor] [--out file]
-cargo run --bin sensys -- plan policy.sensys [--stage physical|incremental]
+cargo run --bin sensys -- check policy.sensys
+cargo run --bin sensys -- eval policy.sensys trace.jsonl [--backend reference|dbsp]
+cargo run --bin sensys -- explain-plan policy.sensys
 cargo run --bin sensys -- hash compiled.sensysc
 ```

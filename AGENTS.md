@@ -16,8 +16,7 @@ sensys-engine/  Rust compiler, checker and runtime: frontend, core IR, check, ru
 sensys-runtime/ Rust runtime core (`Guard`): builds events, tracks the context, calls the
                 decision model, applies decisions. No server.
 sensys-sdk/     SDKs: the Python package (sensys-sdk/python); framework adapters later.
-sensys-llm/     NL policy to .sensys compiler assistant.
-internal/       Internal Mintlify docs site and design specs (docs.json + docs/).
+internal/       Mintlify docs site and design specs (docs.json + docs/).
 ```
 
 Before editing implementation, read:

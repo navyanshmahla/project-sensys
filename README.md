@@ -1,6 +1,17 @@
-# SI SenSys 
-## Super Intelligence Specification Enforcement System
+# SenSys
 
------------
+> **This repo is still under development and is mostly concept work at this point!**
+> Expect things to change or break.
 
-SenSys (**S**pecification **En**forcement **Sys**tem) is a suite of agent governance system which provides policies, guards and execution environment in a formally verified and trusted manner so you know that your agents are only doing what they are meant to do- they cannot drift apart, they cannot lie, they cannot accidently commit a mistake, and more importantly they cannot go rogue because SenSys acts like a safeguard system which formally verifies agent's executions thus preventing them from drifting apart from what you have defined them to do. In different words, it also acts as execution model for governed ai agents.
+SenSys is a policy compiler and engine for AI agent tool calls. You write
+policies in Python; SenSys decides whether a tool call, a tool result or a
+message is allowed, and gives the reason.
+
+```text
+sensys-engine/   Rust compiler, checker and runtime
+sensys-runtime/  Rust runtime core (the guard)
+sensys-sdk/      Python package
+internal/docs/   Design docs
+```
+
+Licensed under Apache-2.0.

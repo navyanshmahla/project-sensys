@@ -1,66 +1,30 @@
 ---
 title: "SenSys"
-description: "Internal docs for SenSys, the policy compiler and engine for AI agent tool-call enforcement."
+description: "Docs for SenSys, the policy compiler and engine for AI agent tool-call enforcement."
 ---
 
-# SenSys Internal Docs
+# SenSys
 
-SenSys is the policy enforcement system.
+SenSys is a policy compiler and engine for AI agent tool calls. It is still
+under development and is mostly concept work at this point.
 
-Formal naming:
+Naming:
 
 - System/runtime: SenSys
 - Compiler/engine: SenSys Engine
-- User-facing language: APL, the AI Agent Policy Language
-- Source file extension: `.sensys`
-
-These docs are internal design notes. They are not product docs and should not
-be treated as publish-ready external documentation.
+- Older text syntax: APL, the AI Agent Policy Language, in `.sensys` files
 
 ## Repository Shape
-
-The intended project layout is a monorepo with three main packages:
 
 ```text
 project-sensys/
   sensys-engine/   # Rust compiler, checker and runtime
   sensys-runtime/  # Rust runtime core: sessions, context, the decision model
-  sensys-sdk/      # SDKs/adapters for agent frameworks
-  sensys-llm/      # NL policy -> .sensys compiler assistant
-  internal/        # Internal Mintlify docs site and design specs
+  sensys-sdk/      # Python package
+  internal/        # This docs site
 ```
 
-## Docs Tooling Direction
-
-Do not use Doxygen as the primary docs system for SenSys. SenSys docs are mostly
-language specs, IR specs, design rationale, examples, and implementation notes.
-A Markdown/MDX-first docs-as-code tool is a better fit.
-
-Recommended default:
-
-```text
-Mintlify
-```
-
-Why:
-
-- MDX-first docs with a hosted documentation workflow.
-- Built-in AI-readable docs surfaces such as `llms.txt` and `llms-full.txt`.
-- Agent-oriented features such as `skill.md` and MCP documentation access.
-- Good enough for human docs while staying friendly to AI coding agents.
-
-Local repo files for agents:
-
-```text
-AGENTS.md
-skill.md
-```
-
-Mintlify can expose the public documentation to AI agents through generated
-machine-readable context files. The repo-level `AGENTS.md` and `skill.md` are
-kept so coding agents working directly in the repository get the same context.
-
-## Current Internal Docs
+## Pages
 
 - `sensys-syntax.mdx`: the SenSys language (APL), syntax and semantics.
 - `sensys-examples.mdx`: concrete `.sensys` policies, compiled and planned.

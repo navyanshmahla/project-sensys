@@ -27,8 +27,7 @@
               "docs/runtime-core",
               "docs/client-wrapper",
               "docs/testing/strategy",
-              "docs/testing/mutation-testing",
-              "docs/ai-agents"
+              "docs/testing/mutation-testing"
             ]
           }
         ]
