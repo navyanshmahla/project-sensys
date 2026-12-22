@@ -16,25 +16,25 @@ sensys-engine/  Rust compiler, checker and runtime: frontend, core IR, check, ru
 sensys-runtime/ Rust runtime core (`Guard`): builds events, tracks the context, calls the
                 decision model, applies decisions. No server.
 sensys-sdk/     SDKs: the Python package (sensys-sdk/python); framework adapters later.
-internal/       Mintlify docs site and design specs (docs.json + docs/).
+docs/           Mintlify docs site and design specs.
 ```
 
 Before editing implementation, read:
 
 ```text
-internal/docs/sensys-syntax.mdx
-internal/docs/core-ir.mdx
-internal/docs/sensys-examples.mdx
+docs/sensys-syntax.mdx
+docs/core-ir.mdx
+docs/sensys-examples.mdx
 ```
 
 Design rules:
 
 - SenSys decides tool calls, returned results and messages. No model runs
   inside the engine. A model's judgment reaches a policy only as a stored
-  fact on an event (`judgments`); see `internal/docs/context-policies.mdx`.
+  fact on an event (`judgments`); see `docs/context-policies.mdx`.
   The decision model is called by the runtime core (`sensys-runtime/`,
-  `internal/docs/runtime-core.mdx`), never by the engine.
-- Core IR (`sensys-engine/src/core_ir/`, `internal/docs/core-ir.mdx`) is the
+  `docs/runtime-core.mdx`), never by the engine.
+- Core IR (`sensys-engine/src/core_ir/`, `docs/core-ir.mdx`) is the
   canonical artifact. What a runtime backend builds from it is internal and
   is always rebuilt from core IR.
 - Every `.sensys` syntax primitive must lower cleanly into core IR.

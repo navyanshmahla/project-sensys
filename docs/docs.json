@@ -16,18 +16,18 @@
           {
             "group": "Design",
             "pages": [
-              "docs/index",
-              "docs/sensys-syntax",
-              "docs/sensys-warnings",
-              "docs/sensys-examples",
-              "docs/core-ir",
-              "docs/python-sdk",
-              "docs/context-policies",
-              "docs/runtime",
-              "docs/runtime-core",
-              "docs/client-wrapper",
-              "docs/testing/strategy",
-              "docs/testing/mutation-testing"
+              "index",
+              "sensys-syntax",
+              "sensys-warnings",
+              "sensys-examples",
+              "core-ir",
+              "python-sdk",
+              "context-policies",
+              "runtime",
+              "runtime-core",
+              "client-wrapper",
+              "testing/strategy",
+              "testing/mutation-testing"
             ]
           }
         ]

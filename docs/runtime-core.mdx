@@ -14,7 +14,7 @@ The **runtime core** does that work once. It is the crate `sensys-runtime/`,
 and its main type is `Guard`. It is a library: no server, no proxy, no
 provider wire format. A host (a proxy, a gateway, an SDK wrapper) tells it
 what happened and acts on the verdict. The first such host is the
-[client wrapper](/docs/client-wrapper).
+[client wrapper](/client-wrapper).
 
 ```text
 host ──► Guard ──► decision model (HTTP)        asks the program's questions
@@ -24,7 +24,7 @@ host ──► Guard ──► decision model (HTTP)        asks the program's q
 
 The engine still runs no model. The guard calls it, and the answers reach a
 policy as stored facts on the event (see
-[Context policies](/docs/context-policies#the-contract-with-a-model)).
+[Context policies](/context-policies#the-contract-with-a-model)).
 
 ## The three calls
 
@@ -56,7 +56,7 @@ A `Verdict`:
 | `decision` | `allow`, `warn`, `require_human_approval` or `block` |
 | `allowed` | go on (allow or warn) |
 | `held` | not allowed until a person approves; the guard has no approval flow yet |
-| `reason`, `reasons` | why, as text and as data ([Reasons](/docs/context-policies#reasons)) |
+| `reason`, `reasons` | why, as text and as data ([Reasons](/context-policies#reasons)) |
 | `unanswered` | questions the decision model did not answer, and the error |
 | `malformed` | why the event itself was refused (unknown tool, wrong argument type) |
 | `stored`, `withheld` | whether it is in the history, and whether the model must not see it |
@@ -214,7 +214,7 @@ answers. The model may then be an `async def` callable.
 
 ## Not built
 
-- The proxy or gateway. The [client wrapper](/docs/client-wrapper) feeds
+- The proxy or gateway. The [client wrapper](/client-wrapper) feeds
   the guard from inside a Python agent instead.
 - Approvals. `held` is reported; nothing resumes a held call.
 - Asking the model again about an item that was stored unanswered.

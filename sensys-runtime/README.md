@@ -15,4 +15,4 @@ cargo test                    # reference backend
 cargo test --features dbsp    # also the incremental backend and stores
 ```
 
-Docs: `internal/docs/runtime-core.mdx`.
+Docs: `docs/runtime-core.mdx`.

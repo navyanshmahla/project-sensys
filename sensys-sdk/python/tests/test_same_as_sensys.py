@@ -6,7 +6,7 @@ import sensys as s
 
 from examples import docs_refunds
 
-DOCS = Path(__file__).parents[3] / "internal" / "docs" / "sensys-examples.mdx"
+DOCS = Path(__file__).parents[3] / "docs" / "sensys-examples.mdx"
 
 
 def docs_source() -> str:

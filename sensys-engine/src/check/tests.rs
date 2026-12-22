@@ -700,7 +700,7 @@ fn random_inputs_never_contradict_a_warning() {
 
 #[test]
 fn documented_examples_are_quiet() {
-    let doc = include_str!("../../../internal/docs/sensys-examples.mdx");
+    let doc = include_str!("../../../docs/sensys-examples.mdx");
     let blocks: Vec<&str> = doc
         .split("```sensys")
         .skip(1)

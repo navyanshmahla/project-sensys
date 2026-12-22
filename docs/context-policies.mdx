@@ -91,7 +91,7 @@ bad pattern is a compile error.
 
 There is no default view. A policy says which one it means.
 
-The [runtime core](/docs/runtime-core) does not model compaction: it lists
+The [runtime core](/runtime-core) does not model compaction: it lists
 everything the session was shown, so under it the two views agree. They
 differ when a caller lists the context itself.
 
@@ -170,7 +170,7 @@ BLOCK by no_pricing_talk: `item.judgments.internal_pricing.answer` is missing on
 
 The engine runs no model. A mark with `ask=` is a question for a model that
 someone else calls. The engine only reads the stored answer. The
-[runtime core](/docs/runtime-core) is that someone: it asks a decision model
+[runtime core](/runtime-core) is that someone: it asks a decision model
 and writes the answers for you. What follows is the contract it implements,
 for anyone who feeds the engine directly.
 
@@ -242,13 +242,13 @@ to the same artifact as before: the extra event fields (`withheld`,
 
 On the DBSP backend a context view is looked up by id, one lookup per listed
 item. A session view reads the kept results, and a regex mark runs again on
-each decision. See [the DBSP backend](/docs/runtime#the-dbsp-backend).
+each decision. See [the DBSP backend](/runtime#the-dbsp-backend).
 
 ## Not built
 
-- A proxy or gateway. The [runtime core](/docs/runtime-core) calls the
+- A proxy or gateway. The [runtime core](/runtime-core) calls the
   model and tracks the context, and the
-  [client wrapper](/docs/client-wrapper) feeds it from a Python agent.
+  [client wrapper](/client-wrapper) feeds it from a Python agent.
 - Redacting part of a result. A result is allowed or withheld whole.
 - Marks that follow data through files, hand-offs to other agents, or
   across sessions.

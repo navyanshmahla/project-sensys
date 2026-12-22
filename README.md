@@ -63,7 +63,7 @@ decision is written to a journal that can be replayed.
 sensys-engine/   Rust compiler, checker and runtime
 sensys-runtime/  Rust runtime core (the guard)
 sensys-sdk/      Python package
-internal/docs/   Design docs
+docs/            Design docs
 ```
 
 Licensed under Apache-2.0.

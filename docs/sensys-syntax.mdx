@@ -75,7 +75,7 @@ AGENTS { support_agent compliance_agent }
 
 The deployment's agent IDs; duplicates are rejected. Comparing
 `event.metadata.agent_id` with an ID not in this list is an `unknown-agent`
-warning (see [Policy Warnings](/docs/sensys-warnings)).
+warning (see [Policy Warnings](/sensys-warnings)).
 
 ### RUNTIME
 
@@ -100,7 +100,7 @@ RUNTIME {
 `MAX_LATENESS` is what lets the engine forget old rows under duration windows.
 Without it, a `WITHIN <duration>` window must keep every row, because a late
 event could still land inside it. See
-[the DBSP backend](/docs/runtime#the-dbsp-backend).
+[the DBSP backend](/runtime#the-dbsp-backend).
 
 ## Policies
 
@@ -262,7 +262,7 @@ nest. A quantifier variable may not shadow a visible name.
 ## Compilation
 
 `sensys compile policy.sensys` parses, checks and lowers a file to core IR
-(see [Core IR](/docs/core-ir)), as debug JSON or canonical CBOR.
+(see [Core IR](/core-ir)), as debug JSON or canonical CBOR.
 `sensys explain-plan policy.sensys` prints, per query, the rows the runtime
 keeps, how a decision finds them and for how long (plain text, not stable).
 Errors are printed with the source line, a caret and suggestions such as
@@ -270,4 +270,4 @@ Errors are printed with the source line, a caret and suggestions such as
 `sensys compile` also prints warnings (dead, covered, never-passing,
 never-failing, conflicting or duplicate policies; unguarded tools, unknown
 agents, unused bindings) without changing the artifact; `sensys check` prints
-only those warnings. See [Policy Warnings](/docs/sensys-warnings).
+only those warnings. See [Policy Warnings](/sensys-warnings).

@@ -312,7 +312,7 @@ fn assert_covers(seen: &BTreeMap<String, usize>, outcomes: &[&str]) {
 
 #[test]
 fn documented_examples_agree_on_random_decisions() {
-    let doc = include_str!("../../../../internal/docs/sensys-examples.mdx");
+    let doc = include_str!("../../../../docs/sensys-examples.mdx");
     let blocks: Vec<&str> = doc
         .split("```sensys")
         .skip(1)

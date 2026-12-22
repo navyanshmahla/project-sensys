@@ -1,4 +1,4 @@
-"""The refund examples from internal/docs/sensys-examples.mdx, in Python."""
+"""The refund examples from docs/sensys-examples.mdx, in Python."""
 
 import sensys as s
 

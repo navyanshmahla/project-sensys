@@ -5,7 +5,7 @@ description: "Put an agent under a program by wrapping the model client it alrea
 
 # Client wrapper
 
-The [runtime core](/docs/runtime-core) decides events, but something has to
+The [runtime core](/runtime-core) decides events, but something has to
 tell it what happened. The client wrapper does that from inside the agent's
 own process, by wrapping the model client the agent already uses.
 
@@ -102,7 +102,7 @@ s.wrap(client, compiled, model=None, env=None, session=None, agent_id=None,
 ```
 
 - `model`, `env`, `journal`, `backend`, `store`: as for
-  [`compiled.guard`](/docs/runtime-core).
+  [`compiled.guard`](/runtime-core).
 - `session`: the session id. A random one by default.
 - `guard`: an open guard to share. Agents that should see each other's
   history share a `guard` and a `session`.

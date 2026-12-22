@@ -8,7 +8,7 @@ description: "The compiled form of a policy program, how to extend it, and the i
 `sensys compile` lowers a checked `.sensys` file to core IR, defined in
 `sensys-engine/src/core_ir/`. Core IR is the canonical artifact: it is what
 gets serialized (debug JSON or canonical CBOR), hashed and versioned. Other
-front ends, such as the [Python SDK](/docs/python-sdk), compile to the same IR. Everything
+front ends, such as the [Python SDK](/python-sdk), compile to the same IR. Everything
 after it is internal and rebuilt from it.
 
 ```text
@@ -223,7 +223,7 @@ is not narrowed to one tool. Its type is the shared one, or `any`.
 
 These are added to a program only when it asks for them (`api::event_kinds`),
 so other programs keep their bytes. The Python SDK asks when a program uses
-[context policies](/docs/context-policies).
+[context policies](/context-policies).
 
 | Addition | Where | Meaning |
 |---|---|---|
@@ -347,7 +347,7 @@ The program lists `requires: [output decision v1, aggregate sum v1]`.
 
 ## How a Program Runs
 
-Nothing below the artifact is stored or stable. A [runtime](/docs/runtime)
+Nothing below the artifact is stored or stable. A [runtime](/runtime)
 loads the artifact and builds what it needs from it.
 
 - **Reference backend** (`runtime/reference.rs`): keeps each session's log

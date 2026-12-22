@@ -11,7 +11,7 @@ written in Python compiles to the same core IR as the same policy written in
 so the two give byte-identical artifacts.
 
 The package is a thin layer over the engine. Python records what you write as
-a **draft program** (see [Core IR](/docs/core-ir#draft-programs)), and the
+a **draft program** (see [Core IR](/core-ir#draft-programs)), and the
 native module (`sensys._native`, built from `sensys-sdk/python/src/lib.rs`)
 plans, types and validates it.
 
@@ -28,7 +28,7 @@ The module is built for the stable Python ABI (`abi3`), Python 3.10 and later.
 
 ## Example
 
-The daily refund cap from [Examples](/docs/sensys-examples), in both front
+The daily refund cap from [Examples](/sensys-examples), in both front
 ends:
 
 <CodeGroup>
@@ -100,7 +100,7 @@ compile to the same IR and give the same decisions as the `.sensys` source.
 | `p.agents("a", "b")` | `AGENTS` |
 | `p.runtime(unmatched_tool=, malformed_event=, missing_value=, evaluation_error=, max_lateness=)` | `RUNTIME` |
 | `p.policy(id, on=tool, where=, lets={}, require=, on_pass=, on_fail=, on_missing=, on_error=, description=)` | `POLICY` |
-| `p.mark(...)`, `p.messages()`, `on=tool.result`, `s.context`, `s.session` | none: see [Context policies](/docs/context-policies) |
+| `p.mark(...)`, `p.messages()`, `on=tool.result`, `s.context`, `s.session` | none: see [Context policies](/context-policies) |
 
 `where` and `require` take one expression or a list. Decisions are `s.ALLOW`,
 `s.WARN`, `s.REQUIRE_HUMAN_APPROVAL` and `s.BLOCK`. As in `.sensys`, runtime
@@ -221,7 +221,7 @@ decision.notes                    # e.g. [{"note": "unknown_agent", "agent_id": 
 - A bad `history` raises `SensysError`: such events could never have been
   recorded. So does an event without `step`, `timestamp` or `tool_call_id`.
 - `decision.explanation` says which rules decided each output and which were
-  overridden. See [Core IR](/docs/core-ir#explanations).
+  overridden. See [Core IR](/core-ir#explanations).
 
 ## Sessions and traces
 
@@ -243,25 +243,25 @@ report["rules"][0]["fail"]        # it is also a dict
 ```
 
 - `decision.reason` says why in words, and `decision.reasons` is the same as
-  data. See [Reasons](/docs/context-policies#reasons).
+  data. See [Reasons](/context-policies#reasons).
 - `compiled.guard(...)` is one level up: it builds the events, asks the
   decision model and tracks the context. See
-  [Runtime core](/docs/runtime-core).
+  [Runtime core](/runtime-core).
 - `s.wrap(client, compiled)` is one more: it puts a whole agent under the
   program by wrapping its model client. See
-  [Client wrapper](/docs/client-wrapper).
+  [Client wrapper](/client-wrapper).
 - `decide` stores nothing. `append` adds a completed or failed call to the
   session's history, and raises `SensysError` if the event cannot follow it.
 - `compiled.session(id, env=)` is a shortcut for a runtime with one session.
-- Trace files are JSON Lines. See [Runtime](/docs/runtime#batch-mode) for the
+- Trace files are JSON Lines. See [Runtime](/runtime#batch-mode) for the
   format and the report.
 - `runtime`, `session` and `eval_traces` take `backend="reference"` (the
   default) or `backend="dbsp"`, the fast one. Both decide the same. `dbsp` is
   only in packages built with it (`maturin develop --features dbsp`); see
-  [the DBSP backend](/docs/runtime#the-dbsp-backend).
+  [the DBSP backend](/runtime#the-dbsp-backend).
 - `compiled.runtime(env, store="dir")` keeps the state on disk, and
   `runtime.checkpoint()` saves it. See
-  [Checkpoints](/docs/runtime#checkpoints).
+  [Checkpoints](/runtime#checkpoints).
 
 ## Errors
 

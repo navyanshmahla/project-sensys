@@ -18,7 +18,7 @@ fn ctx() -> LoweringContext {
 }
 
 fn docs() -> String {
-    let doc = include_str!("../../../../internal/docs/sensys-examples.mdx");
+    let doc = include_str!("../../../../docs/sensys-examples.mdx");
     doc.split("```sensys")
         .skip(1)
         .map(|b| b.split("```").next().unwrap())
